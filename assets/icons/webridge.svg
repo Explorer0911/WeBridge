@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <clipPath id="tileClip">
+      <rect x="4" y="4" width="92" height="92" rx="22"/>
+    </clipPath>
+    <mask id="ringHoleMask">
+      <rect width="100" height="100" fill="#FFFFFF"/>
+      <circle cx="50.00" cy="37.33" r="4.07" fill="#000000"/>
+    </mask>
+    <linearGradient id="bg" x1="6" y1="6" x2="94" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="46%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#6D28D9"/>
+    </linearGradient>
+    <radialGradient id="glowTL" cx="18" cy="18" r="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowBR" cx="84" cy="84" r="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A855F7" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#6D28D9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="10" y1="8" x2="90" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="50%" stop-color="#BFDBFE" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#DDD6FE" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="shoulderGrad" x1="50" y1="25" x2="50" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="22%" stop-color="#F6F9FF"/>
+      <stop offset="65%" stop-color="#D2E2FF"/>
+      <stop offset="100%" stop-color="#A3C2FA"/>
+    </linearGradient>
+    <linearGradient id="leftWing" x1="4" y1="36" x2="36" y2="69" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9"/>
+      <stop offset="46%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="rightWing" x1="96" y1="36" x2="64" y2="69" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="46%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+    <linearGradient id="frontW" x1="50" y1="29" x2="50" y2="75" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="72%" stop-color="#F8FAFF"/>
+      <stop offset="100%" stop-color="#E4ECFF"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#tileClip)">
+    <rect x="4" y="4" width="92" height="92" rx="22" fill="url(#bg)"/>
+    <rect x="4" y="4" width="92" height="92" rx="22" fill="url(#glowTL)"/>
+    <rect x="4" y="4" width="92" height="92" rx="22" fill="url(#glowBR)"/>
+    <!-- Layer 1: Upper horizontal shoulders curving down into valleys -->
+    <g transform="translate(0 2.1)" opacity="0.24">
+      <path d="M3.08 25.71 L17.34 25.71 C24.42 25.71 28.10 29.39 29.76 36.66 C32.06 46.78 34.82 57.36 37.12 67.02 L27.92 67.30 C25.16 55.06 22.03 43.56 20.38 36.66 C19.64 33.44 17.62 32.52 14.58 32.52 L3.08 32.52 Z" fill="#0F172A"/>
+      <path d="M96.92 25.71 L82.66 25.71 C75.58 25.71 71.90 29.39 70.24 36.66 C67.94 46.78 65.18 57.36 62.88 67.02 L72.08 67.30 C74.84 55.06 77.97 43.56 79.62 36.66 C80.36 33.44 82.38 32.52 85.42 32.52 L96.92 32.52 Z" fill="#0F172A"/>
+    </g>
+    <path d="M3.08 25.71 L17.34 25.71 C24.42 25.71 28.10 29.39 29.76 36.66 C32.06 46.78 34.82 57.36 37.12 67.02 L27.92 67.30 C25.16 55.06 22.03 43.56 20.38 36.66 C19.64 33.44 17.62 32.52 14.58 32.52 L3.08 32.52 Z" fill="url(#shoulderGrad)"/>
+    <path d="M96.92 25.71 L82.66 25.71 C75.58 25.71 71.90 29.39 70.24 36.66 C67.94 46.78 65.18 57.36 62.88 67.02 L72.08 67.30 C74.84 55.06 77.97 43.56 79.62 36.66 C80.36 33.44 82.38 32.52 85.42 32.52 L96.92 32.52 Z" fill="url(#shoulderGrad)"/>
+    <!-- Layer 2: Sweeping lower wings crossing over shoulders -->
+    <g transform="translate(0 2.0)" opacity="0.24">
+      <path d="M3.08 35.56 C14.58 36.11 24.42 38.96 30.50 46.14 C33.90 50.46 36.66 56.44 38.50 64.26 L26.63 67.94 C24.98 59.20 23.14 50.46 20.56 45.40 C17.43 41.26 12.46 39.51 3.08 38.96 Z" fill="#0F172A"/>
+      <path d="M96.92 35.56 C85.42 36.11 75.58 38.96 69.50 46.14 C66.10 50.46 63.34 56.44 61.50 64.26 L73.37 67.94 C75.02 59.20 76.86 50.46 79.44 45.40 C82.57 41.26 87.54 39.51 96.92 38.96 Z" fill="#0F172A"/>
+    </g>
+    <path d="M3.08 35.56 C14.58 36.11 24.42 38.96 30.50 46.14 C33.90 50.46 36.66 56.44 38.50 64.26 L26.63 67.94 C24.98 59.20 23.14 50.46 20.56 45.40 C17.43 41.26 12.46 39.51 3.08 38.96 Z" fill="url(#leftWing)"/>
+    <path d="M96.92 35.56 C85.42 36.11 75.58 38.96 69.50 46.14 C66.10 50.46 63.34 56.44 61.50 64.26 L73.37 67.94 C75.02 59.20 76.86 50.46 79.44 45.40 C82.57 41.26 87.54 39.51 96.92 38.96 Z" fill="url(#rightWing)"/>
+    <!-- Layer 3: Front crisp white V-arms, smooth bottom U-turns & center ring -->
+    <g mask="url(#ringHoleMask)">
+      <g transform="translate(0 2.1)" opacity="0.26">
+        <path d="M42.55 41.90 C36.94 53.31 32.15 63.06 30.86 65.46 C29.39 67.85 27.55 68.12 26.63 67.66 C26.82 71.71 29.67 74.20 33.44 74.20 C36.57 74.20 38.50 72.36 39.97 69.32 C43.38 62.42 46.78 55.52 50.00 48.95 L50.00 40.34 L42.55 41.90 Z" fill="#1E1B4B"/>
+        <path d="M57.45 41.90 C63.06 53.31 67.85 63.06 69.14 65.46 C70.61 67.85 72.45 68.12 73.37 67.66 C73.18 71.71 70.33 74.20 66.56 74.20 C63.43 74.20 61.50 72.36 60.03 69.32 C56.62 62.42 53.22 55.52 50.00 48.95 L50.00 40.34 L57.45 41.90 Z" fill="#1E1B4B"/>
+        <circle cx="50.00" cy="37.33" r="8.02" fill="#1E1B4B"/>
+      </g>
+      <path d="M42.55 41.90 C36.94 53.31 32.15 63.06 30.86 65.46 C29.39 67.85 27.55 68.12 26.63 67.66 C26.82 71.71 29.67 74.20 33.44 74.20 C36.57 74.20 38.50 72.36 39.97 69.32 C43.38 62.42 46.78 55.52 50.00 48.95 L50.00 40.34 L42.55 41.90 Z" fill="url(#frontW)"/>
+      <path d="M57.45 41.90 C63.06 53.31 67.85 63.06 69.14 65.46 C70.61 67.85 72.45 68.12 73.37 67.66 C73.18 71.71 70.33 74.20 66.56 74.20 C63.43 74.20 61.50 72.36 60.03 69.32 C56.62 62.42 53.22 55.52 50.00 48.95 L50.00 40.34 L57.45 41.90 Z" fill="url(#frontW)"/>
+      <circle cx="50.00" cy="37.33" r="8.02" fill="url(#frontW)"/>
+    </g>
+  </g>
+  <rect x="5" y="5" width="90" height="90" rx="21" stroke="url(#rim)" stroke-width="1.6"/>
+</svg>
