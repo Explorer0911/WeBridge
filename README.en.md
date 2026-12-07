@@ -1,8 +1,16 @@
+<div align="center">
+
+<img src="./assets/icons/webridge.png" alt="WeBridge Icon" width="96" />
+
 # WeBridge
 
-[简体中文](./README.md) | [English](./README.en.md)
+**A three-channel bridging and approval console for local development workspaces (`1.0.1`)**
 
-A three-channel bridging and approval console for local development workspaces (`1.0.1`), built on Tauri (Rust + TypeScript/Vite). It connects local bridge channels for **Gemini Web**, **Google Studio**, and **Deepseek Web**, providing permission guards, file and command approval with one-click undo, light canvas surface layering themes, and portable build support.
+**English (Current)** | [简体中文](./README.md)
+
+</div>
+
+Built on Tauri (Rust + TypeScript/Vite), connecting local bridge channels for **Gemini Web**, **Google Studio**, and **Deepseek Web**, with permission guards, file and command approval with one-click undo, light canvas surface layering themes, and portable build support.
 
 ![WeBridge Console UI](./assets/WeBridgeUI.png)
 

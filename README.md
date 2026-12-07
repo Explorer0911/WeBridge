@@ -1,8 +1,16 @@
+<div align="center">
+
+<img src="./assets/icons/webridge.png" alt="WeBridge Icon" width="96" />
+
 # WeBridge
 
-[简体中文](./README.md) | [English](./README.en.md)
+**面向本地开发工作区的三通道桥接与审批控制台（版本 `1.0.1`）**
 
-面向本地开发工作区的三通道桥接与审批控制台（版本 `1.0.1`），基于 Tauri（Rust + TypeScript/Vite）构建，打通 **Gemini Web**、**Google Studio** 与 **Deepseek Web** 本地桥接通道，提供权限守卫、文件/命令审批与一键撤销、浅色画布分层主题以及便携版构建支持。
+[English](./README.en.md) | **简体中文（当前）**
+
+</div>
+
+基于 Tauri（Rust + TypeScript/Vite）构建，打通 **Gemini Web**、**Google Studio** 与 **Deepseek Web** 本地桥接通道，提供权限守卫、文件/命令审批与一键撤销、浅色画布分层主题以及便携版构建支持。
 
 ![WeBridge 控制台界面](./assets/WeBridgeUI.png)
 
