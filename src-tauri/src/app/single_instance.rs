@@ -82,13 +82,14 @@ impl std::fmt::Debug for SingleInstanceGuard {
 
 #[cfg(windows)]
 impl SingleInstanceGuard {
-    pub fn acquire() -> Result<SingleInstanceAcquire, SingleInstanceError> {
-        Self::acquire_named(INSTANCE_MUTEX_NAME, WAKE_EVENT_NAME)
+    pub fn acquire(wake_existing: bool) -> Result<SingleInstanceAcquire, SingleInstanceError> {
+        Self::acquire_named(INSTANCE_MUTEX_NAME, WAKE_EVENT_NAME, wake_existing)
     }
 
     fn acquire_named(
         mutex_name: &str,
         wake_name: &str,
+        wake_existing: bool,
     ) -> Result<SingleInstanceAcquire, SingleInstanceError> {
         let wake_name = wide(wake_name);
         let wake = unsafe { CreateEventW(null(), 0, 0, wake_name.as_ptr()) };
@@ -104,12 +105,12 @@ impl SingleInstanceGuard {
         }
         let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         if already_exists {
-            let signaled = unsafe { SetEvent(wake) };
+            let signaled = !wake_existing || unsafe { SetEvent(wake) } != 0;
             unsafe {
                 CloseHandle(mutex);
                 CloseHandle(wake);
             }
-            if signaled == 0 {
+            if !signaled {
                 return Err(last_error("SetEvent(wake)"));
             }
             return Ok(SingleInstanceAcquire::Secondary);
@@ -204,7 +205,7 @@ pub struct SingleInstanceGuard;
 
 #[cfg(not(windows))]
 impl SingleInstanceGuard {
-    pub fn acquire() -> Result<SingleInstanceAcquire, SingleInstanceError> {
+    pub fn acquire(_wake_existing: bool) -> Result<SingleInstanceAcquire, SingleInstanceError> {
         Err(SingleInstanceError::WindowsApi {
             operation: "unsupported platform",
             code: 0,

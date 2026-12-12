@@ -1,14 +1,9 @@
 pub mod app;
-pub mod commands;
+mod http_request;
 pub mod control_plane;
 pub mod credentials;
-pub mod diagnostics;
-pub(crate) mod document;
 pub mod domain;
-pub mod execution;
 pub mod filesystem;
-pub mod mcp;
-pub mod privilege;
 pub mod runtime;
 pub(crate) mod security;
 pub mod settings;
@@ -18,74 +13,47 @@ pub mod workspace;
 mod web_bridge;
 
 pub const PRODUCT_NAME: &str = "WeBridge";
-pub const PINNED_CODING_TOOLS_VERSION: &str = "0.2.2";
 
 macro_rules! webridge_invoke_handler {
     ($($extra:path),* $(,)?) => {
         tauri::generate_handler![
-            commands::ui::get_main_projection,
-            web_bridge::config_and_state::gemini_web_load_config,
-            web_bridge::commands::gemini_web_start,
+            web_bridge::matrix::get_channel_matrix,
+            web_bridge::matrix::focus_channel,
+            web_bridge::matrix::set_channel_enabled,
+            web_bridge::matrix::set_channels_batch,
+            web_bridge::matrix::update_channel_config,
+            web_bridge::matrix::update_channel_defaults,
+            web_bridge::matrix::update_shared_settings,
+            web_bridge::matrix::save_gpt_tunnel_credentials,
             web_bridge::config_and_state::gemini_web_choose_folder,
-            web_bridge::commands::gemini_web_set_folder,
             web_bridge::commands::gemini_web_save_folder,
             web_bridge::commands::gemini_web_remove_saved_folder,
             web_bridge::commands::gemini_web_set_remember_folders,
-            web_bridge::commands::gemini_web_set_auto_start,
             web_bridge::commands::gemini_web_set_presets,
-            web_bridge::commands::gemini_web_status,
             web_bridge::commands::gemini_web_clear_logs,
             web_bridge::commands::gemini_web_cancel_preset_task,
             web_bridge::commands::gemini_web_loopback_connection,
             web_bridge::commands::gemini_web_context_bundle,
             web_bridge::commands::gemini_web_context_summary,
             web_bridge::commands::gemini_web_context_save,
-            web_bridge::commands::gemini_web_stop,
             web_bridge::commands::gemini_web_open_url,
             web_bridge::commands::gemini_web_open_guide_link,
             web_bridge::commands::gemini_web_complete_onboarding,
             web_bridge::commands::gemini_web_tailscale_reset,
             web_bridge::commands::gemini_web_review,
-            web_bridge::commands::gemini_web_set_permission,
-            web_bridge::commands::gemini_web_set_shell_auto_approve,
-            web_bridge::commands::gemini_web_set_shell_enabled,
             web_bridge::commands::gemini_web_review_all,
             web_bridge::commands::gemini_web_revert_change,
             web_bridge::commands::gemini_web_oauth_decide,
             web_bridge::commands::gemini_web_oauth_revoke,
             web_bridge::commands::gemini_web_oauth_create_static_client,
-            commands::ui::wait_main_projection_change,
-            commands::ui::ui_ready,
-            commands::ui::set_permission_mode,
-            commands::ui::begin_admin_consent,
-            commands::ui::cancel_admin_consent,
-            commands::ui::confirm_admin_consent,
-            commands::ui::set_auto_start,
-            commands::ui::set_close_window_continue_running,
-            commands::ui::save_runtime_key,
-            commands::ui::delete_runtime_key,
-            commands::ui::retry_connection,
-            commands::ui::add_project,
-            commands::ui::select_project,
-            commands::ui::remove_project,
-            commands::ui::restart_services,
-            commands::ui::stop_services,
-            commands::ui::retry_update_check,
-            commands::ui::open_github_releases,
-            commands::onboarding::get_onboarding_state,
-            commands::onboarding::open_chatgpt_plugins_settings,
-            commands::onboarding::open_chatgpt_custom_connector_settings,
-            commands::onboarding::choose_onboarding_workspace_folder,
-            commands::onboarding::prepare_onboarding_project,
-            commands::onboarding::complete_onboarding,
-            commands::diagnostics::get_diagnostics,
-            commands::diagnostics::wait_diagnostics_change,
-            commands::diagnostics::open_logs,
-            commands::diagnostics::export_diagnostics,
+            // Only the active four-channel IPC surface is registered.
             $($extra),*
         ]
     };
 }
+
+#[cfg(all(windows, feature = "runtime-bench"))]
+pub mod d5_local_acceptance;
 
 #[cfg(debug_assertions)]
 pub struct FixedWindowE2eMetricsSink(std::sync::Mutex<std::sync::mpsc::Sender<String>>);
@@ -129,6 +97,20 @@ pub fn shutdown_web_bridge<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(state) = app.try_state::<web_bridge::WebBridgeState>() {
         state.stop_sync();
     }
+}
+
+/// Shut down active channels once, outside the UI event thread.
+pub fn exit_webridge<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static EXITING: AtomicBool = AtomicBool::new(false);
+    if EXITING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        shutdown_web_bridge(&app);
+        app.exit(0);
+    });
 }
 
 pub fn run() {

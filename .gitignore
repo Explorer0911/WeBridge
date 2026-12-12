@@ -1,0 +1,42 @@
+# Local machine / agent state
+.coding-tools/
+
+# Dependencies and build output
+node_modules/
+__pycache__/
+*.py[cod]
+dist/
+src-tauri/target/
+.build/
+runtime/toolbox/bin/
+runtime/tailscale-funnel/tsnet-funnel.exe
+runtime/tailscale-funnel/THIRD-PARTY-LICENSES.txt
+
+# Local release evidence and generated public snapshots
+release-artifacts/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+
+# Logs, diagnostics, dumps, temp files
+*.log
+*.dmp
+*.dump
+*.core
+*.tmp
+*.temp
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+tests/artifacts/
+src-tauri/gen/

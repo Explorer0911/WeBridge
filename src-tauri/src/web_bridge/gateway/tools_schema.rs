@@ -143,6 +143,11 @@ pub(super) fn tools(
     }
 
     match permission {
+        PermissionLevel::ReadOnly => {
+            list.push(json!({"name":"read_file","description":"Read UTF-8 workspace file (<=256 KiB full, <=2 MiB with 1-based start_line/end_line, max 400 lines). Returns numbered lines and SHA-256.","inputSchema":{"type":"object","properties":{"path":path,"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}));
+            push_shell_overlapping_readonly_tools(&mut list, &path);
+            return json!({"tools": list});
+        }
         PermissionLevel::Approval => {
             list.push(json!({"name":"request_file_read","description":"Request local approval to share a UTF-8 file (<=256 KiB). Returns request_id; check via check_file_request. Use returned SHA-256 for replacement.","inputSchema":{"type":"object","properties":{"path":path},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}));
             list.push(json!({"name":"request_file_create","description":"Propose a NEW UTF-8 file (<=256 KiB, no overwrite) for local approval. Check request_id via check_file_request.","inputSchema":{"type":"object","properties":{"path":path,"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}));
@@ -247,6 +252,12 @@ pub(super) fn tools(
     };
     if shell_enabled {
         list.push(json!({
+            "name":"start_powershell_task",
+            "description":if effective_shell_auto {"Start PowerShell asynchronously. Reuse request_key on retry. Use get_preset_task and read_preset_output for progress."}else{"Propose async PowerShell for desktop approval. Reuse request_key on retry; query get_preset_task. No execution before approval."},
+            "inputSchema":{"type":"object","properties":{"command":{"type":"string","maxLength":MAX_SHELL_COMMAND_BYTES},"cwd":{"type":"string"},"timeout_sec":{"type":"integer","minimum":MIN_SHELL_TIMEOUT_SECS,"maximum":super::super::tasks::MAX_TIMEOUT_SECS,"default":600},"request_key":{"type":"string","minLength":1,"maxLength":128}},"required":["command","request_key"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}
+        }));
+        list.push(json!({
             "name": "run_powershell",
             "description": if effective_shell_auto {
                 format!("Run PowerShell directly in workspace (UTF-8, 12 KiB head+tail cap). Batch discovery/search/git/tests with concise filters (Select-String, --short, Select-Object -First); use file tools for edits (Undo).{ps_hint}")
@@ -297,6 +308,6 @@ pub(super) fn tools(
         }));
     }
 
-    super::super::tasks::add_tools(&mut list, presets, has_tasks);
+    super::super::tasks::add_tools(&mut list, presets, has_tasks, shell_enabled);
     json!({ "tools": list })
 }

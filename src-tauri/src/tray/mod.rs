@@ -8,7 +8,6 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
-use crate::app::DesktopLifecycle;
 use crate::PRODUCT_NAME;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -115,18 +114,7 @@ pub fn install_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), TraySetupError
                 let _ = ensure_main_window(app);
             }
             MENU_EXIT_ID => {
-                crate::shutdown_web_bridge(app);
-                if let Some(lifecycle) = app.try_state::<DesktopLifecycle>() {
-                    let backend = lifecycle.backend_handle();
-                    let exit_app = app.clone();
-                    if backend
-                        .spawn_shutdown_then(move |_| exit_app.exit(0))
-                        .is_ok()
-                    {
-                        return;
-                    }
-                }
-                app.exit(1);
+                crate::exit_webridge(app);
             }
             _ => {}
         })

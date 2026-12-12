@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{collections::VecDeque, io::Write, net::TcpStream, sync::{Mutex, atomic::{AtomicBool, Ordering}}};
 use tauri::Url;
 
-use crate::mcp::server::HttpRequest;
+use crate::http_request::HttpRequest;
 
 use super::{
     CONFIG_FILE_NAME, MAX_LOG_ENTRIES, loopback, oauth,
@@ -23,6 +23,9 @@ pub(crate) struct HttpReply {
     pub(crate) cors_origin: Option<String>,
     pub(crate) private_network: bool,
     pub(crate) body: Option<Vec<u8>>,
+    // Internal classification only; never serialized into the HTTP response.
+    pub(crate) tool_error: Option<bool>,
+    pub(crate) protocol_error: bool,
 }
 
 impl HttpReply {
@@ -39,6 +42,8 @@ impl HttpReply {
             cors_origin: None,
             private_network: false,
             body: None,
+            tool_error: None,
+            protocol_error: false,
         }
     }
 
@@ -230,6 +235,35 @@ pub(crate) fn handle_request(
     on_command: &CommandLog<'_>,
     stopping: &AtomicBool,
 ) -> HttpReply {
+    let reply = handle_request_inner(req, gateway, auth, port, public_base, local,
+        on_new_oauth, on_new_ticket, on_log, on_command, stopping);
+    let reason=match reply.status {
+        "401 Unauthorized"=>Some("authentication_rejected"),
+        "403 Forbidden"=>Some("origin_or_access_rejected"),
+        "429 Too Many Requests"=>Some("rate_limited"),
+        "421 Misdirected Request"=>Some("host_rejected"),
+        _=>None,
+    };
+    if let Some(reason)=reason && let Ok(gateway)=gateway.lock() {
+        super::super::connection_diagnostics::update(&gateway.connection_evidence,|o|o.reject(reason));
+    }
+    reply
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_request_inner(
+    req: HttpRequest,
+    gateway: &Mutex<Gateway>,
+    auth: Option<&BuiltinOAuth>,
+    port: u16,
+    public_base: Option<&str>,
+    local: Option<&loopback::Access>,
+    on_new_oauth: &dyn Fn(&str),
+    on_new_ticket: &dyn Fn(&str),
+    on_log: &dyn Fn(&str),
+    on_command: &CommandLog<'_>,
+    stopping: &AtomicBool,
+) -> HttpReply {
     let host_base = if local.is_some() { None } else { public_base };
     let Ok(host_ok) = host_matches(&req, port, host_base) else {
         return HttpReply::empty("400 Bad Request");
@@ -279,39 +313,24 @@ pub(crate) fn handle_request(
     if req.body.len() > LIMIT * 8 {
         return HttpReply::empty("413 Content Too Large");
     }
-    let principal = match auth.authenticate_bearer(&req, header) {
-        Ok(Some(p)) => p,
-        Ok(None) => {
-            on_log("拒绝未授权或已失效的 /mcp Bearer 请求 (401)");
-            return HttpReply {
-                auth: Some(format!(
-                    "Bearer resource_metadata=\"{}\", scope=\"{}\"",
-                    auth.metadata_url(effective_base),
-                    oauth::SCOPE_FILES
-                )),
-                ..HttpReply::empty("401 Unauthorized")
-            };
+    dispatch_rpc_authorized(&req,gateway,|| {
+        match auth.authenticate_bearer(&req, header) {
+            Ok(Some(p)) => Ok(p),
+            Ok(None) => {
+                on_log("拒绝未授权或已失效的 /mcp Bearer 请求 (401)");
+                Err(Box::new(HttpReply {
+                    auth: Some(format!("Bearer resource_metadata=\"{}\", scope=\"{}\"",auth.metadata_url(effective_base),oauth::SCOPE_FILES)),
+                    ..HttpReply::empty("401 Unauthorized")
+                }))
+            }
+            Err(retry_after) => {
+                on_log("触发 Bearer 鉴权失败速率限制 (429)");
+                let mut reply=HttpReply::json_status("429 Too Many Requests",json!({"error":"rate_limited","error_description":"Too many failed authentication attempts"}));
+                reply.retry_after=Some(retry_after);
+                Err(Box::new(reply))
+            }
         }
-        Err(retry_after) => {
-            on_log("触发 Bearer 鉴权失败速率限制 (429)");
-            let mut reply = HttpReply::json_status(
-                "429 Too Many Requests",
-                json!({ "error": "rate_limited", "error_description": "Too many failed authentication attempts" }),
-            );
-            reply.retry_after = Some(retry_after);
-            return reply;
-        }
-    };
-
-    dispatch_rpc(
-        &req,
-        gateway,
-        &principal,
-        on_new_ticket,
-        on_log,
-        on_command,
-        stopping,
-    )
+    },on_new_ticket,on_log,on_command,stopping)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -324,16 +343,44 @@ pub(crate) fn dispatch_rpc(
     on_command: &CommandLog<'_>,
     stopping: &AtomicBool,
 ) -> HttpReply {
-    let dispatch = match gateway.lock() {
+    dispatch_rpc_authorized(req,gateway,||Ok(principal.to_owned()),on_new_ticket,on_log,on_command,stopping)
+}
+
+// OAuth authentication and dispatch are serialized with revocation by the
+// gateway lock; never hold the OAuth lock while waiting for the gateway.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_rpc_authorized(
+    req:&HttpRequest,
+    gateway:&Mutex<Gateway>,
+    authorize:impl FnOnce()->Result<String,Box<HttpReply>>,
+    on_new_ticket:&dyn Fn(&str),
+    on_log:&dyn Fn(&str),
+    on_command:&CommandLog<'_>,
+    stopping:&AtomicBool,
+)->HttpReply {
+    let (dispatch,evidence) = match gateway.lock() {
         Ok(mut gateway) if !stopping.load(Ordering::Acquire) => {
-            gateway.rpc(req, principal, on_new_ticket, on_log)
+            let principal=match authorize(){Ok(principal)=>principal,Err(reply)=>return *reply};
+            let evidence=std::sync::Arc::clone(&gateway.connection_evidence);
+            super::super::connection_diagnostics::update(&evidence,|o|o.authenticated());
+            (gateway.rpc(req, &principal, on_new_ticket, on_log),evidence)
         }
         _ => return HttpReply::empty("503 Service Unavailable"),
     };
-    match dispatch {
+    let reply=match dispatch {
         RpcDispatch::Reply(reply) => reply,
         RpcDispatch::Command(command) => command.execute(stopping, on_log, on_command),
-    }
+    };
+    super::super::connection_diagnostics::update(&evidence,|o| {
+        if let Some(error)=reply.tool_error {o.tool_response(error);}
+        match reply.status {
+            "404 Not Found"=>o.reject("session_not_found"),
+            "400 Bad Request"|"415 Unsupported Media Type"=>o.reject("invalid_mcp_request"),
+            _ if reply.protocol_error=>o.reject("invalid_mcp_request"),
+            _=>{},
+        }
+    });
+    reply
 }
 
 pub(super) fn _config_store_name() -> &'static str {

@@ -1,46 +1,26 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { needsSetupWizard } from "../components/SetupWizard";
+import type { ChannelMatrix } from "./useChannelMatrix";
 import type {
-  BridgeChannel,
-  LogEntry,
-  PresetCommand,
-  SavedConfig,
   TailscaleEngine,
   WebBridgeModal,
-  WebBridgePage,
   WebBridgeStatus,
 } from "../components/webBridgeTypes";
-
-export type BridgeStatusPayload = {
-  bridge: WebBridgeStatus | null;
-  idleLogs: LogEntry[];
-  localIdleLogs?: LogEntry[];
-  deepseekIdleLogs?: LogEntry[];
-};
 
 export function useBridgeStatus(params: {
   initialStatus: WebBridgeStatus | null;
   initialModal: WebBridgeModal;
   hasInitialPage: boolean;
+  matrix?: ChannelMatrix;
+  matrixError: string | null;
+  lastUpdatedMs: number;
+  refreshMatrix: () => Promise<void>;
 }) {
-  const { initialStatus, initialModal, hasInitialPage } = params;
+  const { initialStatus, initialModal, hasInitialPage, matrix, matrixError, lastUpdatedMs, refreshMatrix } = params;
 
   const [wizardStep, setWizardStep] = useState<number | null>(() => null);
-  const [webFolder, setWebFolder] = useState(initialStatus?.folder ?? "");
-  const [localFolder, setLocalFolder] = useState(
-    initialStatus?.localFolder ?? initialStatus?.folder ?? "",
-  );
-  const [deepseekFolder, setDeepseekFolder] = useState(
-    initialStatus?.deepseekFolder ?? initialStatus?.folder ?? "",
-  );
-  const [recentFolders, setRecentFolders] = useState<string[]>(
-    initialStatus?.recentFolders ?? [],
-  );
-  const [rememberFolders, setRememberFolders] = useState(
-    initialStatus?.rememberFolders ?? true,
-  );
+  const shared = matrix?.shared_settings;
+  const local = matrix?.channels.google_studio?.config;
+  const deepseek = matrix?.channels.deepseek_web?.config;
   const [tailscaleEngine, setTailscaleEngine] = useState<TailscaleEngine>(
     initialStatus?.tailscaleEngine ?? "embedded",
   );
@@ -50,161 +30,29 @@ export function useBridgeStatus(params: {
   const [deepseekPort, setDeepseekPort] = useState("38451");
   const [extensionOrigin, setExtensionOrigin] = useState("");
   const [deepseekExtensionOrigin, setDeepseekExtensionOrigin] = useState("");
-  const [permissionLevel, setPermissionLevel] = useState(
-    initialStatus?.permissionLevel ?? ("autoRead" as const),
-  );
-  const [localPermissionLevel, setLocalPermissionLevel] = useState(
-    initialStatus?.localPermissionLevel ?? initialStatus?.permissionLevel ?? ("autoRead" as const),
-  );
-  const [deepseekPermissionLevel, setDeepseekPermissionLevel] = useState(
-    initialStatus?.deepseekPermissionLevel ?? initialStatus?.permissionLevel ?? ("autoRead" as const),
-  );
-  const [shellEnabledByChannel, setShellEnabledByChannel] = useState<Record<BridgeChannel, boolean>>({
-    web: initialStatus?.shellEnabled ?? true,
-    local: initialStatus?.localShellEnabled ?? true,
-    deepSeek: initialStatus?.deepseekShellEnabled ?? true,
-  });
-  const [allowListFiles, setAllowListFiles] = useState(
-    initialStatus?.allowListFiles ?? true,
-  );
-  const [wakeOnApproval, setWakeOnApproval] = useState(true);
-  const [autoStart, setAutoStart] = useState(initialStatus?.autoStart ?? false);
-  const [localAutoStart, setLocalAutoStart] = useState(initialStatus?.localAutoStart ?? false);
-  const [deepseekAutoStart, setDeepseekAutoStart] = useState(
-    initialStatus?.deepseekAutoStart ?? false,
-  );
-  const [presets, setPresets] = useState<PresetCommand[]>(initialStatus?.presets ?? []);
-
-  const [status, setStatus] = useState<WebBridgeStatus | null>(initialStatus);
-  const [idleLogs, setIdleLogs] = useState<LogEntry[]>([]);
-  const [localIdleLogs, setLocalIdleLogs] = useState<LogEntry[]>([]);
-  const [deepseekIdleLogs, setDeepseekIdleLogs] = useState<LogEntry[]>([]);
-  const [statusUnavailable, setStatusUnavailable] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  const statusRequest = useRef(0);
+  const allowListFiles = shared?.allow_list_files ?? initialStatus?.allowListFiles ?? true;
+  const wakeOnApproval = shared?.wake_on_approval ?? true;
+  const statusUnavailable = matrixError !== null;
+  const nowMs = lastUpdatedMs;
   const userSwitchedPage = useRef(hasInitialPage);
-
-  const applySavedConfig = useCallback(
-    (cfg: SavedConfig | null | undefined) => {
-      if (!cfg) return;
-      if (!initialStatus && !initialModal && !userSwitchedPage.current && needsSetupWizard(cfg)) {
-        setWizardStep(1);
-      }
-      setWebFolder(cfg.folder);
-      setLocalFolder(cfg.localFolder ?? cfg.folder);
-      setDeepseekFolder(cfg.deepseekFolder ?? cfg.folder);
-      if (Array.isArray(cfg.recentFolders)) setRecentFolders(cfg.recentFolders);
-      setTailscaleEngine(cfg.tailscaleEngine ?? "embedded");
-      setTailscaleHostname(cfg.tailscaleHostname ?? "webridge");
-      setLocalPort(cfg.localPort === 0 ? "" : String(cfg.localPort ?? 38450));
-      setDeepseekPort(cfg.deepseekPort === 0 ? "" : String(cfg.deepseekPort ?? 38451));
-      setExtensionOrigin(cfg.extensionOrigin ?? "");
-      setDeepseekExtensionOrigin(cfg.deepseekExtensionOrigin ?? "");
-      setRememberFolders(cfg.rememberFolders ?? true);
-      setPermissionLevel(cfg.permissionLevel ?? "autoRead");
-      setLocalPermissionLevel(cfg.localPermissionLevel ?? cfg.permissionLevel ?? "autoRead");
-      setDeepseekPermissionLevel(cfg.deepseekPermissionLevel ?? cfg.permissionLevel ?? "autoRead");
-      setShellEnabledByChannel({
-        web: cfg.shellEnabled ?? true,
-        local: cfg.localShellEnabled ?? true,
-        deepSeek: cfg.deepseekShellEnabled ?? true,
-      });
-      setAllowListFiles(cfg.allowListFiles ?? true);
-      setWakeOnApproval(cfg.wakeOnApproval ?? true);
-      setAutoStart(cfg.autoStart ?? false);
-      setLocalAutoStart(cfg.localAutoStart ?? false);
-      setDeepseekAutoStart(cfg.deepseekAutoStart ?? false);
-      if (Array.isArray(cfg.presets)) setPresets(cfg.presets);
-    },
-    [initialModal, initialStatus],
-  );
-
-  const refresh = useCallback(async (isLive: () => boolean = () => true) => {
-    const request = ++statusRequest.current;
-    try {
-      const next = await invoke<BridgeStatusPayload>("gemini_web_status");
-      if (request === statusRequest.current && isLive()) {
-        setStatus(next.bridge);
-        setIdleLogs(next.idleLogs);
-        setLocalIdleLogs(next.localIdleLogs ?? []);
-        setDeepseekIdleLogs(next.deepseekIdleLogs ?? []);
-        setStatusUnavailable(false);
-        setNowMs(Date.now());
-      }
-    } catch (error) {
-      if (request === statusRequest.current && isLive()) setStatusUnavailable(true);
-      throw error;
-    }
-  }, []);
-
+  const checkedOnboarding = useRef(false);
   useEffect(() => {
-    let live = true;
-    void invoke<SavedConfig>("gemini_web_load_config")
-      .then((cfg) => {
-        if (!live) return;
-        applySavedConfig(cfg);
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [applySavedConfig]);
-
-  useEffect(() => {
-    let live = true;
-    let pending = false;
-    let unlisten: (() => void) | undefined;
-
-    async function poll() {
-      if (pending) return;
-      pending = true;
-      try {
-        await refresh(() => live);
-      } catch {
-        // Foreground actions surface explicit errors.
-      } finally {
-        pending = false;
-      }
+    if (!matrix || checkedOnboarding.current) return;
+    checkedOnboarding.current = true;
+    const folders = [...Object.values(matrix.channels).map((channel) => channel?.workspace_path), ...matrix.global_defaults.recent_folders];
+    if (!initialStatus && !initialModal && !userSwitchedPage.current && !matrix.shared_settings.onboarding_completed && !folders.some((folder) => folder?.trim())) {
+      setWizardStep(1);
     }
+  }, [matrix, initialStatus, initialModal]);
+  // Only connection fields have drafts.
+  useEffect(() => { if (shared) setTailscaleEngine(shared.tailscale_engine); }, [shared?.tailscale_engine]);
+  useEffect(() => { if (shared) setTailscaleHostname(shared.tailscale_hostname); }, [shared?.tailscale_hostname]);
+  useEffect(() => { if (local) setLocalPort(local.bind_port ? String(local.bind_port) : ""); }, [local?.bind_port]);
+  useEffect(() => { if (deepseek) setDeepseekPort(deepseek.bind_port ? String(deepseek.bind_port) : ""); }, [deepseek?.bind_port]);
+  useEffect(() => { if (local) setExtensionOrigin(local.extension_origin ?? ""); }, [local?.extension_origin]);
+  useEffect(() => { if (deepseek) setDeepseekExtensionOrigin(deepseek.extension_origin ?? ""); }, [deepseek?.extension_origin]);
 
-    void poll();
-    void listen("gemini-web-changed", () => void poll())
-      .then((fn) => {
-        if (live) unlisten = fn;
-        else fn();
-      })
-      .catch(() => undefined);
-    const getPollIntervalMs = () => {
-      if (document.hidden) return 8000;
-      return Boolean(status?.mcpUrl || status?.localRunning || status?.deepseekRunning)
-        ? 2000
-        : 5000;
-    };
-    let currentMs = getPollIntervalMs();
-    const onVisibilityChange = () => {
-      if (!document.hidden && live) {
-        void poll();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    let timer = window.setInterval(() => void poll(), getPollIntervalMs());
-    const syncTimer = window.setInterval(() => {
-      const nextMs = getPollIntervalMs();
-      if (nextMs !== currentMs) {
-        currentMs = nextMs;
-        window.clearInterval(timer);
-        timer = window.setInterval(() => void poll(), currentMs);
-      }
-    }, 3000);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-      window.clearInterval(syncTimer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (unlisten) unlisten();
-    };
-  }, [refresh, status?.mcpUrl, status?.localRunning, status?.deepseekRunning]);
+  const refresh = useCallback(() => refreshMatrix(), [refreshMatrix]);
 
   const markPageSwitched = useCallback(() => {
     userSwitchedPage.current = true;
@@ -213,16 +61,6 @@ export function useBridgeStatus(params: {
   return {
     wizardStep,
     setWizardStep,
-    webFolder,
-    setWebFolder,
-    localFolder,
-    setLocalFolder,
-    deepseekFolder,
-    setDeepseekFolder,
-    recentFolders,
-    setRecentFolders,
-    rememberFolders,
-    setRememberFolders,
     tailscaleEngine,
     setTailscaleEngine,
     tailscaleHostname,
@@ -237,39 +75,11 @@ export function useBridgeStatus(params: {
     setExtensionOrigin,
     deepseekExtensionOrigin,
     setDeepseekExtensionOrigin,
-    permissionLevel,
-    setPermissionLevel,
-    localPermissionLevel,
-    setLocalPermissionLevel,
-    deepseekPermissionLevel,
-    setDeepseekPermissionLevel,
-    shellEnabledByChannel,
-    setShellEnabledByChannel,
     allowListFiles,
-    setAllowListFiles,
     wakeOnApproval,
-    setWakeOnApproval,
-    autoStart,
-    setAutoStart,
-    localAutoStart,
-    setLocalAutoStart,
-    deepseekAutoStart,
-    setDeepseekAutoStart,
-    presets,
-    setPresets,
-    status,
-    idleLogs,
-    localIdleLogs,
-    deepseekIdleLogs,
     statusUnavailable,
     nowMs,
     refresh,
-    applySavedConfig,
     markPageSwitched,
-    initialPageUsed: hasInitialPage,
-    currentPageFlag: (next: WebBridgePage) => {
-      void next;
-      userSwitchedPage.current = true;
-    },
   };
 }

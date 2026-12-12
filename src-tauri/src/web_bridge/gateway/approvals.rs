@@ -105,6 +105,10 @@ impl Gateway {
                 return tool_error("Missing request_id");
             };
             return match self.tickets.get(id).filter(|t| t.owner == owner) {
+                Some(t) if t.async_task => match self.preset_tasks.shell_snapshot(owner,id) {
+                    Ok(value)=>tool_result(value,false),
+                    Err(error)=>tool_error(&error),
+                },
                 Some(t) => tool_result(
                     t.result
                         .clone()
@@ -203,6 +207,7 @@ impl Gateway {
                     preview,
                     sha: None,
                     shell: Some(shell),
+                    async_task: false,
                     result: None,
                 },
             );
@@ -304,6 +309,7 @@ impl Gateway {
                 preview,
                 sha,
                 shell: None,
+                async_task: false,
                 result: None,
             },
         );
@@ -325,6 +331,9 @@ impl Gateway {
 
     pub(crate) fn review_ticket(&mut self, id: &str, approve: bool) -> Result<ReviewOutcome, String> {
         self.expire();
+        if self.tickets.get(id).is_some_and(|t|t.async_task) {
+            return self.review_async_shell(id,approve);
+        }
         let (action, path, before, after, sha, shell) = {
             let t = self
                 .tickets
@@ -340,6 +349,13 @@ impl Gateway {
             }
             if t.preview.action == "shell" {
                 let shell = t.shell.take().ok_or("待执行命令上下文已失效")?;
+                let owner=t.owner.clone();
+                if !self.shell_enabled || self.permission==PermissionLevel::ReadOnly || self.workspace_cancelled.load(std::sync::atomic::Ordering::Acquire)
+                    || !self.workspace_root.as_deref().is_some_and(|root|super::command_exec::resolve_workspace_cwd(root,Some(&shell.cwd_display)).is_ok_and(|(_,path)|path==shell.cwd_path)) {
+                    t.result=Some(json!({"state":"rejected","message":"Execution authority or working directory changed"}));
+                    t.preview.before=None;t.preview.after=None;
+                    return Ok(ReviewOutcome::Immediate("已拒绝"));
+                }
                 t.result = Some(json!({
                     "state": "running",
                     "request_id": id,
@@ -350,7 +366,7 @@ impl Gateway {
                 return Ok(ReviewOutcome::RunShell(ApprovedShellJob {
                     id: id.to_owned(),
                     shell,
-                    cancelled: Arc::clone(&self.workspace_cancelled),
+                    cancelled: self.execution_lease(&owner,super::ExecutionClass::Shell),
                     slots: Arc::clone(&self.shell_slots),
                 }));
             }
@@ -402,6 +418,29 @@ impl Gateway {
         } else {
             Ok(ReviewOutcome::Immediate("目标可能已变化；未应用请求"))
         }
+    }
+
+    fn review_async_shell(&mut self,id:&str,approve:bool) -> Result<ReviewOutcome,String> {
+        let ticket=self.tickets.get(id).filter(|t|t.result.is_none()).ok_or("此请求已处理或过期")?;
+        let owner=ticket.owner.clone();
+        let shell=ticket.shell.clone().ok_or("待执行命令上下文已失效")?;
+        let allowed=approve && self.shell_enabled && self.permission!=PermissionLevel::ReadOnly
+            && !self.workspace_cancelled.load(std::sync::atomic::Ordering::Acquire)
+            && self.workspace_root.as_deref().is_some_and(|root|
+                super::command_exec::resolve_workspace_cwd(root,Some(&shell.cwd_display))
+                    .is_ok_and(|(_,path)|path==shell.cwd_path));
+        let result=if allowed {
+            self.preset_tasks.launch_shell(&owner,id,shell,Arc::clone(&self.workspace_cancelled),Arc::clone(&self.shell_slots))?
+        } else {
+            self.preset_tasks.reject_shell(id)?;
+            self.preset_tasks.shell_snapshot(&owner,id)?
+        };
+        let ticket=self.tickets.get_mut(id).ok_or("此请求已处理或过期")?;
+        ticket.result=Some(result);
+        ticket.preview.before=None;
+        ticket.preview.after=None;
+        ticket.shell=None;
+        Ok(ReviewOutcome::Immediate(if allowed {"已提交后台任务"} else {"已拒绝"}))
     }
 
     pub(crate) fn review_all(&mut self, approve: bool) -> usize {

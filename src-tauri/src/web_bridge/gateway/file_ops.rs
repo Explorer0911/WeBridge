@@ -241,6 +241,10 @@ impl Gateway {
     }
 
     pub(super) fn list_files(&self, args: &Value) -> Value {
+        self.list_files_bounded(args, None)
+    }
+
+    pub(super) fn list_files_bounded(&self, args: &Value, max_entries: Option<usize>) -> Value {
         if !self.allow_list_files {
             return tool_error("Workspace file listing is disabled");
         }
@@ -285,7 +289,7 @@ impl Gateway {
                 }
                 items.push(json!({ "path": rel, "kind": "file", "bytes": entry.size }));
             }
-            if items.len() >= MAX_LIST_RESULTS {
+            if items.len() >= max_entries.unwrap_or(MAX_LIST_RESULTS).min(MAX_LIST_RESULTS) {
                 truncated = true;
                 break;
             }

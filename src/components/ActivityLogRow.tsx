@@ -2,11 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import {
   formatLogTime,
   parseActivityLog,
-  type BridgeChannel,
   type LogEntry,
 } from "./webBridgeTypes";
 
-export function ActivityLogRow({ log }: { log: LogEntry; channel: BridgeChannel }) {
+export function ActivityLogRow({ log }: { log: LogEntry }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
   const parsed = parseActivityLog(log.message);

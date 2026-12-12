@@ -1,10 +1,10 @@
 #[cfg(test)]
 #[path = "tests"]
-mod tests {
+mod cases {
     use super::super::{
         CONFIG_FILE_NAME, LOCAL_SESSION_STORE, MAX_LOG_ENTRIES, MAX_RECENT_FOLDERS, PermissionLevel,
         OAUTH_STORE_FILE_NAME, WEB_SESSION_STORE, commands::*, config_and_state::*, gateway,
-        gateway::{FileChangeRecord, Gateway, LIMIT, PresetCommand, Preview, validate_presets}, loopback, oauth, oauth::*, tunnel::*,
+        gateway::{Gateway, LIMIT, PresetCommand, validate_presets}, loopback, oauth, oauth::*, tunnel::*,
     };
     use base64::Engine;
     use serde_json::{Value, json};
@@ -25,7 +25,7 @@ mod tests {
     use tauri::Url;
     use crate::{
         filesystem::service::FilesystemService,
-        mcp::server::read_request,
+        http_request::read_request,
     };
 
     struct TempDir(PathBuf);
@@ -140,6 +140,8 @@ mod tests {
             Some(&local),
         );
         assert!(head.starts_with("HTTP/1.1 403"));
+        assert_eq!(json!(local.guide_snapshot().unwrap())["rejectedOrigin"], "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(json!(local.guide_snapshot().unwrap())["receivedRequest"], false);
         assert!(logs.lock().unwrap().iter().any(|entry| {
             entry.contains("CORS 拒绝")
                 && entry.contains("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -284,13 +286,14 @@ mod tests {
                 .0
                 .starts_with("HTTP/1.1 404")
         );
-        assert_eq!(
-            exchange(&owner_token, session, "tools/list", json!({})).1["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .len(),
-            6
-        );
+        let (_, catalog)=exchange(&owner_token,session,"tools/list",json!({}));
+        let names:Vec<_>=catalog["result"]["tools"].as_array().unwrap().iter()
+            .map(|tool|tool["name"].as_str().unwrap()).collect();
+        for expected in ["list_workspace_files","request_file_read","request_file_create","request_file_replace","check_file_request","run_powershell",
+            "start_powershell_task","list_preset_tasks","get_preset_task","read_preset_output","cancel_preset_task"] {
+            assert!(names.contains(&expected),"missing {expected}");
+        }
+        assert_eq!(names.len(),11);
         let call = |name, arguments| {
             exchange(
                 &owner_token,
@@ -718,161 +721,6 @@ mod tests {
         assert!(snapshot.public_base_url.is_none());
     }
 
-    #[test]
-    fn status_json_contract_matches_frontend_camel_case_keys() {
-        let status = Status {
-            web_running: true,
-            local_running: true,
-            deepseek_running: false,
-            local_folder: r"D:\work\local".into(),
-            local_permission_level: PermissionLevel::Approval,
-            local_shell_enabled: false,
-            local_shell_auto_approve: false,
-            local_auto_start: false,
-            local_logs: Vec::new(),
-            local_recent_changes: Vec::new(),
-            local_pending: Vec::new(),
-            local_preset_tasks: Vec::new(),
-            deepseek_folder: String::new(),
-            deepseek_permission_level: PermissionLevel::default(),
-            deepseek_shell_enabled: true,
-            deepseek_shell_auto_approve: false,
-            deepseek_auto_start: false,
-            deepseek_logs: Vec::new(),
-            deepseek_recent_changes: Vec::new(),
-            deepseek_pending: Vec::new(),
-            deepseek_preset_tasks: Vec::new(),
-            port: 12345,
-            folder: r"D:\work\demo".into(),
-            recent_folders: vec![r"D:\work\demo".into()],
-            remember_folders: false,
-            permission_level: PermissionLevel::DirectReadWrite,
-            shell_enabled: true,
-            shell_auto_approve: false,
-            allow_list_files: true,
-            auto_start: true,
-            presets: vec![PresetCommand {
-                name: "test".into(),
-                command: "cargo".into(),
-                args: vec!["test".into()],
-                description: "Run tests".into(),
-            }],
-            tailscale_engine: TailscaleEngine::Embedded,
-            tunnel: TunnelSnapshot {
-                mode: TunnelMode::Tailscale,
-                state: "ready".into(),
-                public_base_url: Some("https://demo.ts.net".into()),
-                auth_url: None,
-                detail: Some("Tailscale Funnel 已就绪".into()),
-                severity: None,
-            },
-            mcp_url: Some("https://demo.ts.net/mcp".into()),
-            local_mcp_url: Some("http://127.0.0.1:38450/mcp".into()),
-            deepseek_mcp_url: None,
-            preset_tasks: Vec::new(),
-            pending_oauth: vec![PendingOAuthPreview {
-                req_id: "req-1".into(),
-                verify_code: "ABC-234".into(),
-                client_id: "client-1".into(),
-                client_name: "Gemini".into(),
-                client_uri: String::new(),
-                redirect_host: "gemini.google.com".into(),
-                redirect_uri: "https://gemini.google.com/cb".into(),
-                scope: "gemini.files".into(),
-                is_loopback: false,
-                created_at_ms: 1000,
-                expires_at_ms: 2000,
-            }],
-            approved_clients: vec![ApprovedClientSummary {
-                id: "client-1".into(),
-                name: "Gemini".into(),
-                client_uri: String::new(),
-                redirect_hosts: vec!["gemini.google.com".into()],
-                scope: "gemini.files".into(),
-                authorized_at_ms: 1000,
-                last_used_at_ms: Some(1500),
-                access_expires_at_ms: Some(9000),
-                has_refresh_token: true,
-                is_static: false,
-            }],
-            pending: vec![Preview {
-                id: "gb-file-1".into(),
-                action: "replace",
-                path: "notes.txt".into(),
-                before: Some("a".into()),
-                after: Some("b".into()),
-                created_at_ms: 1000,
-                expires_at_ms: 2000,
-            }],
-            recent_changes: vec![FileChangeRecord {
-                id: "gb-chg-1".into(),
-                action: "edit",
-                path: "notes.txt".into(),
-                before: Some("a".into()),
-                after: "b".into(),
-                after_sha256: oauth::sha256_hex("b"),
-                created_at_ms: 1000,
-                reverted: false,
-            }],
-            logs: vec![LogEntry {
-                ts_ms: 1000,
-                message: "ready".into(),
-            }],
-        };
-
-        let val = serde_json::to_value(&status).unwrap();
-        let obj = val.as_object().unwrap();
-        for key in [
-            "port",
-            "folder",
-            "recentFolders",
-            "rememberFolders",
-            "permissionLevel",
-            "shellEnabled",
-            "localShellEnabled",
-            "deepseekShellEnabled",
-            "deepseekShellAutoApprove",
-            "shellAutoApprove",
-            "allowListFiles",
-            "autoStart",
-            "presets",
-            "tunnel",
-            "tailscaleEngine",
-            "mcpUrl",
-            "localMcpUrl",
-            "presetTasks",
-            "webRunning",
-            "localRunning",
-            "localFolder",
-            "localPermissionLevel",
-            "localShellAutoApprove",
-            "localAutoStart",
-            "localLogs",
-            "localRecentChanges",
-            "localPending",
-            "localPresetTasks",
-            "pendingOAuth",
-            "approvedClients",
-            "pending",
-            "recentChanges",
-            "logs",
-        ] {
-            assert!(obj.contains_key(key), "missing Status key {key}");
-        }
-        assert!(!obj.contains_key("pendingOauth"));
-        assert_eq!(val["shellEnabled"], true);
-        assert_eq!(val["localShellEnabled"], false);
-        assert_eq!(val["deepseekShellEnabled"], true);
-        assert_eq!(val["permissionLevel"], "directReadWrite");
-        assert_eq!(val["rememberFolders"], false);
-        assert!(val["tunnel"].get("publicBaseUrl").is_some());
-        assert!(val["pendingOAuth"][0].get("verifyCode").is_some());
-        assert!(val["approvedClients"][0].get("redirectHosts").is_some());
-        assert!(val["pending"][0].get("expiresAtMs").is_some());
-        assert!(val["recentChanges"][0].get("afterSha256").is_some());
-        assert!(val["logs"][0].get("tsMs").is_some());
-    }
-
     fn init_session_and_call(
         gateway: &Mutex<Gateway>,
         auth: &BuiltinOAuth,
@@ -936,4 +784,6 @@ mod tests {
     mod isolation_and_sessions;
     mod session_and_auth;
     mod powershell_and_startup;
+    #[cfg(windows)]
+    mod runtime_benchmark;
 }

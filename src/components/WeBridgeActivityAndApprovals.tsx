@@ -1,3 +1,4 @@
+import type { ChannelId } from "../hooks/useChannelMatrix";
 import { invoke } from "@tauri-apps/api/core";
 import { collapseDiffContext, computeLineDiff } from "./webBridgeDiff";
 import { ActivityLogRow } from "./ActivityLogRow";
@@ -95,7 +96,7 @@ export function OAuthApprovalsSection(props: {
 }
 
 export function ApprovalsAndTasksSection(props: {
-  channel: BridgeChannel;
+  channel: BridgeChannel | ChannelId;
   presetTasks: NonNullable<WebBridgeStatus["presetTasks"]>;
   pendingOAuth: PendingOAuth[];
   pendingFiles: Preview[];
@@ -139,12 +140,15 @@ export function ApprovalsAndTasksSection(props: {
                   {task.cancellation_requested && !task.terminal
                     ? "正在取消"
                     : ({
+                        awaiting_approval: "待审批",
                         starting: "启动中",
                         running: "运行中",
                         succeeded: "成功",
                         failed: "失败",
                         cancelled: "已取消",
+                        rejected: "已拒绝",
                         timed_out: "超时",
+                        interrupted: "运行中断（未重跑）",
                       })[task.state]}
                   {task.exit_code !== null ? " · exit " + task.exit_code : ""}
                   {" · 输出 "}
@@ -389,7 +393,7 @@ export function ApprovalsAndTasksSection(props: {
 }
 
 export function ActivityFeedSection(props: {
-  channel: BridgeChannel;
+  channel: BridgeChannel | ChannelId;
   activity: ActivityFeedEntry[];
   expandedChange: string | null;
   setExpandedChange: (id: string | null) => void;
@@ -417,7 +421,6 @@ export function ActivityFeedSection(props: {
                 <ActivityLogRow
                   key={channel + ":" + (entry.log.detailsId ?? entry.at + ":" + entry.index)}
                   log={entry.log}
-                  channel={channel}
                 />
               );
             }

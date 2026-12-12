@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::fs::{self, DirEntry, File, Metadata, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -6,7 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
 use base64::Engine as _;
+#[cfg(test)]
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -30,14 +33,17 @@ impl ValidatedDirectoryChain {
 }
 
 #[cfg(windows)]
+#[cfg(test)]
 pub(crate) struct WorkspacePathGuard {
     _parent_chain: ValidatedDirectoryChain,
     _target: Option<ValidatedPathHandle>,
 }
 
+#[cfg(test)]
 pub(crate) const MAX_FILESYSTEM_READ_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_INTERNAL_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_FILESYSTEM_ENTRIES: usize = 100_000;
+#[cfg(test)]
 pub(crate) const MAX_FILESYSTEM_RESULTS: usize = 10_000;
 pub(crate) const MAX_FILESYSTEM_DEPTH: u32 = 64;
 
@@ -45,7 +51,9 @@ static TEMP_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 mod helpers;
 mod mutations;
+#[cfg(test)]
 mod search;
+#[cfg(test)]
 mod transfer;
 
 use helpers::*;
@@ -54,6 +62,7 @@ use helpers::*;
 pub(crate) struct FilesystemCancellation(Arc<AtomicBool>);
 
 impl FilesystemCancellation {
+    #[cfg(test)]
     pub(crate) fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -73,6 +82,7 @@ pub(crate) enum FilesystemError {
     LimitExceeded,
     Cancelled,
     Io,
+    #[cfg(test)]
     Unsupported,
 }
 
@@ -103,6 +113,7 @@ pub(crate) struct FilesystemStatResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg(test)]
 pub(crate) struct FilesystemReadResult {
     pub path: String,
     pub offset: u64,
@@ -122,6 +133,7 @@ pub(crate) struct FilesystemMutationResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg(test)]
 pub(crate) struct FilesystemHashResult {
     pub path: String,
     pub algorithm: &'static str,
@@ -130,6 +142,7 @@ pub(crate) struct FilesystemHashResult {
 }
 
 #[derive(Debug, Clone)]
+#[cfg(test)]
 pub(crate) struct FilesystemSearchOptions {
     pub recursive: bool,
     pub max_depth: u32,
@@ -146,6 +159,7 @@ pub(crate) struct FilesystemSearchOptions {
 }
 
 #[derive(Debug, Clone)]
+#[cfg(test)]
 pub(crate) struct FilesystemContentSearchOptions {
     pub recursive: bool,
     pub max_depth: u32,
@@ -156,6 +170,7 @@ pub(crate) struct FilesystemContentSearchOptions {
     pub case_sensitive: bool,
 }
 
+#[cfg(test)]
 impl Default for FilesystemContentSearchOptions {
     fn default() -> Self {
         Self {
@@ -171,6 +186,7 @@ impl Default for FilesystemContentSearchOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg(test)]
 pub(crate) struct FilesystemContentMatch {
     pub path: String,
     pub line: usize,
@@ -179,6 +195,7 @@ pub(crate) struct FilesystemContentMatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg(test)]
 pub(crate) struct FilesystemContentSearchResult {
     pub matches: Vec<FilesystemContentMatch>,
     pub scanned_entries: usize,
@@ -188,6 +205,7 @@ pub(crate) struct FilesystemContentSearchResult {
     pub truncated: bool,
 }
 
+#[cfg(test)]
 impl Default for FilesystemSearchOptions {
     fn default() -> Self {
         Self {
@@ -232,6 +250,7 @@ impl FilesystemService {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn broker_administrator() -> Self {
         Self {
             authority: WorkspaceResolver::broker_administrator(),
@@ -239,6 +258,7 @@ impl FilesystemService {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn with_cancellation(mut self, cancellation: FilesystemCancellation) -> Self {
         self.cancellation = cancellation;
         self
@@ -299,6 +319,7 @@ impl FilesystemService {
     }
 
     #[cfg(windows)]
+    #[cfg(test)]
     pub(crate) fn pin_workspace_path(
         &self,
         path: &str,
@@ -487,6 +508,7 @@ impl FilesystemService {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn read(
         &self,
         path: &str,
@@ -631,6 +653,7 @@ impl FilesystemService {
     }
 
 
+    #[cfg(test)]
     pub(crate) fn hash(&self, path: &str) -> Result<FilesystemHashResult, FilesystemError> {
         self.check_cancelled()?;
         let target = self
@@ -714,6 +737,7 @@ impl FilesystemService {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_empty_directory(
         &self,
         path: &str,
@@ -918,6 +942,7 @@ impl FilesystemService {
         Ok(())
     }
 
+    #[cfg(test)]
     fn copy_directory_tree(
         &self,
         source: &Path,

@@ -303,49 +303,47 @@ fn powershell_direct_mode_executes_utf8_clips_output_validates_cwd_and_isolates_
     assert!(out.contains("... [truncated"));
     assert!(out.contains("TAIL_END"));
 
-    // 4. Config persistence defaults & keeps Web vs AI Studio shell_auto_approve independent
-    let mut cfg: SavedWebBridgeConfig = serde_json::from_str("{}").unwrap();
-    cfg.migrate();
-    assert!(!cfg.shell_auto_approve);
-    assert_eq!(cfg.local_shell_auto_approve, Some(false));
-    cfg.local_shell_auto_approve = Some(true);
+    // 4. Config persistence defaults and channel policy isolation.
+    let mut cfg = SavedWebBridgeConfig::default();
+    assert!(!cfg.channel_config(BridgeChannel::Web).shell_auto_approve);
+    assert!(!cfg.channel_config(BridgeChannel::Local).shell_auto_approve);
+    cfg.channel_mut(BridgeChannel::Local).permission_level = PermissionLevel::DirectReadWrite;
+    cfg.channel_mut(BridgeChannel::Local).shell_auto_approve = true;
     let round_trip: SavedWebBridgeConfig =
         serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-    assert!(!round_trip.shell_auto_approve);
-    assert_eq!(round_trip.local_shell_auto_approve, Some(true));
+    assert!(!round_trip.channel_config(BridgeChannel::Web).shell_auto_approve);
+    assert!(round_trip.channel_config(BridgeChannel::Local).shell_auto_approve);
 }
 
 #[test]
 fn shell_policy_config_migrates_and_round_trips_through_startup() {
-    let mut legacy: SavedWebBridgeConfig = serde_json::from_value(json!({
+    let mut legacy = crate::web_bridge::config_and_state::decode_saved_config(&serde_json::to_vec(&json!({
         "permissionLevel": "directReadWrite",
         "shellAutoApprove": true
-    })).unwrap();
-    legacy.migrate();
-    assert!(legacy.shell_enabled);
-    assert_eq!(legacy.local_shell_enabled, Some(true));
-    assert_eq!(legacy.deepseek_shell_enabled, Some(true));
-    assert!(legacy.shell_auto_approve);
-    assert_eq!(legacy.local_shell_auto_approve, Some(false));
-    assert_eq!(legacy.deepseek_shell_auto_approve, Some(false));
-
-    legacy.local_shell_enabled = Some(false);
-    legacy.local_shell_auto_approve = Some(true);
-    legacy.deepseek_permission_level = Some(PermissionLevel::AutoRead);
-    legacy.deepseek_shell_auto_approve = Some(true);
+    })).unwrap()).unwrap();
+    assert!(legacy.channel_config(BridgeChannel::Web).shell_enabled);
+    assert!(legacy.channel_config(BridgeChannel::Local).shell_enabled);
+    assert!(legacy.channel_config(BridgeChannel::DeepSeek).shell_enabled);
+    assert!(legacy.channel_config(BridgeChannel::Web).shell_auto_approve);
+    assert!(!legacy.channel_config(BridgeChannel::Local).shell_auto_approve);
+    assert!(!legacy.channel_config(BridgeChannel::DeepSeek).shell_auto_approve);
+    legacy.channel_mut(BridgeChannel::Local).shell_enabled = false;
+    legacy.channel_mut(BridgeChannel::Local).shell_auto_approve = true;
+    legacy.channel_mut(BridgeChannel::DeepSeek).permission_level = PermissionLevel::AutoRead;
+    legacy.channel_mut(BridgeChannel::DeepSeek).shell_auto_approve = true;
     let (temp, _) = temp_workspace();
     let path = temp.0.join(CONFIG_FILE_NAME);
     write_saved_config(&path, &legacy).unwrap();
-    let saved = load_saved_config(&path);
-    assert!(saved.shell_auto_approve);
-    assert_eq!(saved.local_shell_auto_approve, Some(false));
-    assert_eq!(saved.deepseek_shell_auto_approve, Some(false));
-    let startup = StartConfig::from_saved(&saved);
-    assert_eq!(startup.shell_enabled, Some(true));
-    assert_eq!(startup.local_shell_enabled, Some(false));
-    assert_eq!(startup.deepseek_shell_enabled, Some(true));
-    let old_client: StartConfig = serde_json::from_value(json!({"folder": "example"})).unwrap();
-    assert_eq!(old_client.local_shell_enabled, None);
+    let saved = load_saved_config(&path).unwrap();
+    assert!(saved.channel_config(BridgeChannel::Web).shell_auto_approve);
+    assert!(!saved.channel_config(BridgeChannel::Local).shell_auto_approve);
+    assert!(!saved.channel_config(BridgeChannel::DeepSeek).shell_auto_approve);
+    use crate::web_bridge::matrix::{ChannelStartOptions, apply_start_options};
+    let mut restored = saved.clone();
+    for (id, expected) in [(BridgeChannel::Web, true), (BridgeChannel::Local, false), (BridgeChannel::DeepSeek, true)] {
+        let startup = apply_start_options(&mut restored, id, &ChannelStartOptions::default()).unwrap();
+        assert_eq!(startup.shell_enabled, expected);
+    }
 }
 
 #[test]
@@ -410,13 +408,13 @@ fn startup_autostart_respects_web_without_auto_starting_local_ai_studio() {
     let mut saved = SavedWebBridgeConfig::default();
     saved.set_workspace(BridgeChannel::Web, root.to_str().unwrap());
     saved.set_workspace(BridgeChannel::Local, root.to_str().unwrap());
-    saved.auto_start = true;
-    saved.local_auto_start = Some(false);
+    saved.channel_mut(BridgeChannel::Web).autostart = true;
+    saved.channel_mut(BridgeChannel::Local).autostart = false;
     write_saved_config(&cfg_path, &saved).unwrap();
 
-    let reloaded = load_saved_config(&cfg_path);
-    assert!(reloaded.auto_start);
-    assert_eq!(reloaded.local_auto_start, Some(false));
+    let reloaded = load_saved_config(&cfg_path).unwrap();
+    assert!(reloaded.channel_config(BridgeChannel::Web).autostart);
+    assert_eq!(Some(reloaded.channel_config(BridgeChannel::Local).autostart), Some(false));
 }
 
 #[test]
@@ -542,14 +540,17 @@ fn large_file_slice_read_edit_and_compact_schema_budget() {
     let token = mint_test_token(&gateway, &builtin, base);
     let auth = Arc::clone(&builtin);
 
-    // 1. Compact tools/list schema in DirectReadWrite + shellAutoApprove stays under 3.6 KiB.
+    // 1. Preserve the core schema budget; separately bound the five async tools.
     let list_res =
         init_session_and_call(&gateway, &auth, &token, base, "tools/list", json!({}));
     let schema_bytes = serde_json::to_string(&list_res["result"]).unwrap().len();
-    assert!(
-        schema_bytes < 3600,
-        "expected compact schema < 3600 bytes, got {schema_bytes}"
-    );
+    let async_names=["start_powershell_task","list_preset_tasks","get_preset_task","read_preset_output","cancel_preset_task"];
+    let core:Vec<_>=list_res["result"]["tools"].as_array().unwrap().iter()
+        .filter(|tool|!async_names.contains(&tool["name"].as_str().unwrap())).collect();
+    let core_bytes=serde_json::to_string(&json!({"tools":core})).unwrap().len();
+    assert!(core_bytes<3600,"core schema exceeded original budget: {core_bytes}");
+    assert!(schema_bytes<5800,"combined schema exceeded E3.2 budget: {schema_bytes}");
+    println!("E32_SCHEMA core_bytes={core_bytes} total_bytes={schema_bytes}");
 
     // 2. Un-sliced read_file on >256 KiB file fails with slice hint.
     let full_err = init_session_and_call(
@@ -702,4 +703,266 @@ fn real_powershell_timeout_cancellation_and_concurrency_cap_enforced() {
         .as_str()
         .unwrap()
         .contains("max 2"));
+}
+
+
+#[cfg(windows)]
+#[test]
+fn e32_powershell_approval_reconnect_archive_and_policy() {
+    let (_temp,root)=temp_workspace();
+    let (_journal_temp,journal)=temp_workspace();
+    fs::create_dir(root.join("sub")).unwrap();
+    let make=|| {
+        let mut gateway=Gateway::new(FilesystemService::active_workspace(&root).unwrap(),PermissionLevel::DirectReadWrite,true);
+        gateway.set_workspace_root(root.clone());
+        gateway.configure_task_archive(journal.join("tasks"),"e32-auth".into());
+        gateway
+    };
+    let gateway=Mutex::new(make());
+    let auth=Arc::new(BuiltinOAuth::new());
+    let base="https://demo.trycloudflare.com";
+    let token=mint_test_token(&gateway,&auth,base);
+    // Each helper call initializes a fresh authenticated MCP session.
+    let rpc=|gateway:&Mutex<Gateway>,name:&str,args:Value| {
+        init_session_and_call(gateway,&auth,&token,base,"tools/call",json!({"name":name,"arguments":args}))
+    };
+    let call=|gateway:&Mutex<Gateway>,name:&str,args:Value| {
+        let v=rpc(gateway,name,args);
+        assert_eq!(v["result"]["isError"],false,"{v}");
+        serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let catalog=init_session_and_call(&gateway,&auth,&token,base,"tools/list",json!({}));
+    for name in ["start_powershell_task","list_preset_tasks","get_preset_task","read_preset_output","cancel_preset_task","run_powershell","check_file_request"] {
+        assert!(catalog["result"]["tools"].as_array().unwrap().iter().any(|t|t["name"]==name),"{name} missing without presets");
+    }
+    let proposal=|key:&str,cmd:&str|json!({"command":cmd,"cwd":"sub","request_key":key,"timeout_sec":7200});
+    let cmd="[IO.File]::AppendAllText((Join-Path (Get-Location) 'runs.txt'),\"run`n\"); [Console]::Write('X'*700000); [Console]::Out.Flush(); Start-Sleep -Seconds 1; [Console]::Write('END')";
+    let args=proposal("approved-once",cmd);
+    let pending=call(&gateway,"start_powershell_task",args.clone());
+    let id=pending["task_id"].as_str().unwrap().to_owned();
+    assert_eq!(pending["state"],"awaiting_approval");
+    assert_eq!(pending["request_id"],id);
+    assert_eq!(pending["kind"],"powershell");
+    assert_eq!(call(&gateway,"start_powershell_task",args.clone())["task_id"],id);
+    assert_eq!(rpc(&gateway,"start_powershell_task",proposal("approved-once","Write-Output different"))["result"]["isError"],true);
+    assert_eq!(gateway.lock().unwrap().review_all(true),0);
+    thread::sleep(Duration::from_millis(200));
+    assert!(!root.join("sub/runs.txt").exists(),"executed before approval");
+    gateway.lock().unwrap().set_shell_auto_approve(true);
+    // A retry cannot silently turn a pending explicit approval into auto approval.
+    assert_eq!(call(&gateway,"start_powershell_task",args.clone())["state"],"awaiting_approval");
+    assert!(!root.join("sub/runs.txt").exists());
+    assert!(matches!(gateway.lock().unwrap().review_ticket(&id,true),Ok(gateway::ReviewOutcome::Immediate(_))));
+    assert!(gateway.lock().unwrap().review_ticket(&id,true).is_err());
+    let deadline=std::time::Instant::now()+Duration::from_secs(12);
+    let mut live=false;
+    loop {
+        let state=call(&gateway,"get_preset_task",json!({"task_id":id}));
+        if state["stdout"]["total_bytes"].as_u64().unwrap()>=700000 && state["terminal"]==false {
+            let page=call(&gateway,"read_preset_output",json!({"task_id":id,"stream":"stdout","offset":0,"limit_bytes":32}));
+            assert_eq!(page["output"],"X".repeat(32));assert_eq!(page["lost_bytes"],0);live=true;
+        }
+        if state["terminal"]==true {
+            assert_eq!(state["state"],"succeeded","{state}");
+            assert_eq!(state["stdout"]["total_bytes"],700003);
+            assert_eq!(state["stdout"]["persisted_complete"],true);
+            break;
+        }
+        assert!(std::time::Instant::now()<deadline,"task did not finish: {state}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(live);
+    assert_eq!(fs::read_to_string(root.join("sub/runs.txt")).unwrap().lines().collect::<Vec<_>>(),vec!["run"]);
+    let meta=fs::read_to_string(journal.join("tasks").join(&id).join("task.json")).unwrap();
+    assert!(!meta.contains("AppendAllText") && !meta.contains("runs.txt") && !meta.contains(cmd));
+    drop(gateway);
+    let gateway=Mutex::new(make());
+    let recovered=call(&gateway,"start_powershell_task",args);
+    assert_eq!(recovered["task_id"],id);assert_eq!(recovered["state"],"succeeded");
+    let page=call(&gateway,"read_preset_output",json!({"task_id":id,"stream":"stdout","offset":700000}));
+    assert_eq!(page["output"],"END");assert_eq!(page["eof"],true);
+    assert_eq!(fs::read_to_string(root.join("sub/runs.txt")).unwrap().lines().count(),1);
+
+    let rejected=proposal("reject-once","[IO.File]::WriteAllText('rejected.txt','never')");
+    let rid=call(&gateway,"start_powershell_task",rejected.clone())["task_id"].as_str().unwrap().to_owned();
+    gateway.lock().unwrap().review_ticket(&rid,false).unwrap();
+    assert_eq!(call(&gateway,"start_powershell_task",rejected)["state"],"rejected");
+    assert!(!root.join("sub/rejected.txt").exists());
+
+    let cancelled=proposal("cancel-pending","[IO.File]::WriteAllText('cancelled.txt','never')");
+    let cid=call(&gateway,"start_powershell_task",cancelled.clone())["task_id"].as_str().unwrap().to_owned();
+    assert_eq!(call(&gateway,"cancel_preset_task",json!({"task_id":cid}))["state"],"cancelled");
+    assert!(gateway.lock().unwrap().review_ticket(&cid,true).is_err());
+    assert!(!root.join("sub/cancelled.txt").exists());
+
+    let disabled=proposal("disable-pending","[IO.File]::WriteAllText('disabled.txt','never')");
+    let did=call(&gateway,"start_powershell_task",disabled.clone())["task_id"].as_str().unwrap().to_owned();
+    gateway.lock().unwrap().set_shell_enabled(false);
+    assert!(gateway.lock().unwrap().review_ticket(&did,true).is_err());
+    assert_eq!(rpc(&gateway,"start_powershell_task",disabled)["result"]["isError"],true);
+    assert!(!root.join("sub/disabled.txt").exists());
+    gateway.lock().unwrap().set_shell_enabled(true);
+    gateway.lock().unwrap().set_shell_auto_approve(true);
+    for bad in ["../outside","C:/Windows",".git","missing"] {
+        assert_eq!(rpc(&gateway,"start_powershell_task",json!({"command":"Write-Output never","cwd":bad,"request_key":"bad"}))["result"]["isError"],true);
+    }
+    let direct=proposal("direct-once","[Console]::Write('DIRECT'); Start-Sleep -Seconds 20");
+    let direct_id=call(&gateway,"start_powershell_task",direct.clone())["task_id"].as_str().unwrap().to_owned();
+    assert_eq!(call(&gateway,"start_powershell_task",direct)["task_id"],direct_id);
+    let deadline=std::time::Instant::now()+Duration::from_secs(8);
+    loop {
+        let page=call(&gateway,"read_preset_output",json!({"task_id":direct_id,"stream":"stdout"}));
+        if page["output"]=="DIRECT" {break;}
+        assert!(std::time::Instant::now()<deadline,"direct task did not start: {page}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    gateway.lock().unwrap().set_shell_enabled(false);
+    let deadline=std::time::Instant::now()+Duration::from_secs(8);
+    loop {
+        let state=call(&gateway,"get_preset_task",json!({"task_id":direct_id}));
+        if state["terminal"]==true {assert_eq!(state["state"],"cancelled");break;}
+        assert!(std::time::Instant::now()<deadline,"disable did not cancel active shell");
+        thread::sleep(Duration::from_millis(30));
+    }
+    gateway.lock().unwrap().set_permission(PermissionLevel::ReadOnly);
+    assert_eq!(rpc(&gateway,"start_powershell_task",proposal("readonly","Write-Output never"))["result"]["isError"],true);
+    assert_eq!(rpc(&gateway,"read_preset_output",json!({"task_id":id,"stream":"stdout"}))["result"]["isError"],true);
+}
+
+
+#[cfg(windows)]
+#[test]
+fn e5_execution_authority_changes_cancel_real_commands() {
+    use std::time::Instant;
+    let (_temp,root)=temp_workspace();
+    let (_journal_temp,journal)=temp_workspace();
+    let mut gw=Gateway::new(FilesystemService::active_workspace(&root).unwrap(),PermissionLevel::DirectReadWrite,true);
+    gw.set_workspace_root(root.clone());
+    gw.configure_task_archive(journal.join("tasks"),"e5-auth".into());
+    gw.set_shell_auto_approve(true);
+    let gateway=Arc::new(Mutex::new(gw));
+    let auth=Arc::new(BuiltinOAuth::new());
+    let base="https://demo.trycloudflare.com";
+    let token=mint_test_token(&gateway,&auth,base);
+    let call=|name:&str,args:Value| {
+        let v=init_session_and_call(&gateway,&auth,&token,base,"tools/call",json!({"name":name,"arguments":args}));
+        assert_eq!(v["result"]["isError"],false,"{v}");
+        serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let marker_cmd=|name:&str|format!("[IO.File]::WriteAllText((Join-Path (Get-Location) '{name}.start'),'yes'); Start-Sleep -Seconds 30; [IO.File]::WriteAllText((Join-Path (Get-Location) '{name}.end'),'bad')");
+    let wait_started=|name:&str| {
+        let until=Instant::now()+Duration::from_secs(8);
+        while !root.join(format!("{name}.start")).exists() {
+            assert!(Instant::now()<until,"{name} did not start");thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let wait_cancel=|id:&str| {
+        let until=Instant::now()+Duration::from_secs(8);
+        loop {
+            let v=call("get_preset_task",json!({"task_id":id}));
+            if v["terminal"]==true {assert_eq!(v["state"],"cancelled","{v}");break;}
+            assert!(Instant::now()<until,"task did not cancel");thread::sleep(Duration::from_millis(30));
+        }
+    };
+    // Both synchronous and asynchronous Shell use the same authorization policy.
+    let g=Arc::clone(&gateway);let a=Arc::clone(&auth);let t=token.clone();
+    let cmd=marker_cmd("sync");
+    let worker=thread::spawn(move||init_session_and_call(&g,&a,&t,base,"tools/call",
+        json!({"name":"run_powershell","arguments":{"command":cmd,"timeout_sec":60}})));
+    wait_started("sync");
+    let async_task=call("start_powershell_task",json!({"command":marker_cmd("async"),"request_key":"e5-shell","timeout_sec":60}));
+    let id=async_task["task_id"].as_str().unwrap().to_owned();
+    wait_started("async");
+    let before=Instant::now();
+    gateway.lock().unwrap().set_shell_enabled(false);
+    wait_cancel(&id);
+    let v=worker.join().unwrap();
+    let result:Value=serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["cancelled"],true,"{v}");
+    assert!(before.elapsed()<Duration::from_secs(5));
+    assert!(!root.join("sync.end").exists()&&!root.join("async.end").exists());
+    // Re-enable cannot revive the cancelled worker.
+    {let mut g=gateway.lock().unwrap();g.set_shell_enabled(true);g.set_shell_auto_approve(true);}
+    let old=call("start_powershell_task",json!({"command":marker_cmd("async"),"request_key":"e5-shell","timeout_sec":60}));
+    assert_eq!(old["task_id"],id);assert_eq!(old["state"],"cancelled");
+    let next=call("start_powershell_task",json!({"command":marker_cmd("auto"),"request_key":"e5-auto","timeout_sec":60}));
+    let next_id=next["task_id"].as_str().unwrap().to_owned();
+    wait_started("auto");
+    gateway.lock().unwrap().set_shell_auto_approve(false);
+    wait_cancel(&next_id);
+    assert!(!root.join("auto.end").exists());
+    let pending=call("start_powershell_task",json!({"command":marker_cmd("pending"),"request_key":"e5-pending"}));
+    let pending_id=pending["task_id"].as_str().unwrap().to_owned();
+    gateway.lock().unwrap().set_permission(PermissionLevel::AutoRead);
+    assert!(gateway.lock().unwrap().review_ticket(&pending_id,true).is_err());
+    assert_eq!(call("get_preset_task",json!({"task_id":pending_id}))["state"],"cancelled");
+    assert!(!root.join("pending.start").exists());
+    // A synchronous approval already detached from the gateway must also
+    // lose its authority before the worker begins.
+    let approved=call("run_powershell",json!({"command":marker_cmd("detached")}));
+    let approval_id=approved["request_id"].as_str().unwrap().to_owned();
+    let job=match gateway.lock().unwrap().review_ticket(&approval_id,true).unwrap(){
+        gateway::ReviewOutcome::RunShell(job)=>job,_=>panic!("expected shell job")
+    };
+    gateway.lock().unwrap().set_shell_enabled(false);
+    gateway::run_approved_shell(&gateway,job,&AtomicBool::new(false),&|_,_|{});
+    assert!(!root.join("detached.start").exists());
+    // Shell off does not revoke an independently configured preset.
+    let python=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("runtime/python/python.exe");
+    let preset=PresetCommand{name:"e5-preset".into(),command:python.to_string_lossy().into_owned(),
+        args:vec!["-B".into(),"-c".into(),"import pathlib,time; pathlib.Path('preset.start').write_text('yes'); time.sleep(30); pathlib.Path('preset.end').write_text('bad')".into()],description:String::new()};
+    gateway.lock().unwrap().set_presets(vec![preset]);
+    let task=call("start_preset_task",json!({"name":"e5-preset","request_key":"e5-preset"}));
+    let pid=task["task_id"].as_str().unwrap().to_owned();
+    wait_started("preset");
+    gateway.lock().unwrap().set_shell_enabled(false);
+    assert_eq!(call("get_preset_task",json!({"task_id":pid}))["state"],"running");
+    gateway.lock().unwrap().set_presets(vec![]);
+    wait_cancel(&pid);
+    assert!(!root.join("preset.end").exists());
+    println!("E5_POLICY real sync+async cancellation, auto approval revocation, pending/detached approval invalidation and preset revocation PASS");
+}
+
+#[cfg(windows)]
+#[test]
+fn e5_oauth_revocation_isolates_owner_execution_and_approvals() {
+    use std::time::Instant;
+    let (_temp,root)=temp_workspace();
+    let mut gw=Gateway::new(FilesystemService::active_workspace(&root).unwrap(),PermissionLevel::DirectReadWrite,true);
+    gw.set_workspace_root(root.clone());
+    let gateway=Arc::new(Mutex::new(gw));
+    let auth=Arc::new(BuiltinOAuth::new());
+    let base="https://demo.trycloudflare.com";
+    let a=mint_test_token(&gateway,&auth,base);
+    let b=mint_test_token(&gateway,&auth,base);
+    // Resolve the client IDs through the real authenticated principal mapping,
+    // rather than relying on registration order.
+    let clients=auth.snapshot().1;
+    assert_eq!(clients.len(),2);
+    let make=|token:&str,name:&str,args:Value|init_session_and_call(&gateway,&auth,token,base,"tools/call",json!({"name":name,"arguments":args}));
+    let pending=make(&a,"run_powershell",json!({"command":"Write-Output never"}));
+    assert_eq!(pending["result"]["isError"],false);
+    let p:Value=serde_json::from_str(pending["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let id=p["request_id"].as_str().unwrap().to_owned();
+    let owner=gateway.lock().unwrap().tickets[&id].owner.clone();
+    let client=clients.iter().find(|c|oauth::sha256_hex(&format!("builtin\n{}",c.id))==owner).unwrap().id.clone();
+    let other=make(&b,"run_powershell",json!({"command":"Write-Output retained"}));
+    let op:Value=serde_json::from_str(other["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let other_id=op["request_id"].as_str().unwrap().to_owned();
+    let job=match gateway.lock().unwrap().review_ticket(&id,true).unwrap(){
+        gateway::ReviewOutcome::RunShell(job)=>job,_=>panic!("expected shell job")
+    };
+    // Simulate the exact production lock order and revocation transaction.
+    let session_count=gateway.lock().unwrap().session_count();
+    {let mut g=gateway.lock().unwrap();auth.revoke_client(&client).unwrap();g.revoke_owner(&owner);}
+    assert_eq!(gateway.lock().unwrap().session_count(),session_count-1);
+    assert!(job.cancelled.load(Ordering::Acquire));
+    assert!(!gateway.lock().unwrap().tickets.contains_key(&id));
+    assert!(gateway.lock().unwrap().tickets.contains_key(&other_id));
+    let before=Instant::now();
+    gateway::run_approved_shell(&gateway,job,&AtomicBool::new(false),&|_,_|{});
+    assert!(before.elapsed()<Duration::from_secs(2));
+    let retained=make(&b,"check_file_request",json!({"request_id":other_id}));
+    assert_eq!(retained["result"]["isError"],false);
+    println!("E5_OAUTH revoked detached job, session and ticket; other owner retained PASS");
 }

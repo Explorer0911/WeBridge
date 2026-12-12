@@ -3,7 +3,8 @@ import { WebBridgeDialog, type WebBridgeNotice } from "./WebBridgeDialog";
 import { bridgeChannelNames, type BridgeChannel } from "./webBridgeTypes";
 
 type Props = {
-  channel: BridgeChannel;
+  channel?: BridgeChannel;
+  channelLabel?: string;
   currentFolder: string;
   savedFolders: string[];
   busy: boolean;
@@ -17,6 +18,7 @@ type Props = {
 
 export function ProjectSwitcherModal({
   channel,
+  channelLabel,
   currentFolder,
   savedFolders,
   busy,
@@ -27,13 +29,12 @@ export function ProjectSwitcherModal({
   notice,
   onClose,
 }: Props) {
-  const channelLabel = bridgeChannelNames[channel];
-  const currentInSaved =
-    Boolean(currentFolder) &&
+  const resolvedChannelLabel = channelLabel ?? (channel ? bridgeChannelNames[channel] : "");
+  const currentInSaved = Boolean(currentFolder) &&
     savedFolders.some((item) => item.toLowerCase() === currentFolder.toLowerCase());
 
   return (
-    <WebBridgeDialog title={"切换 " + channelLabel + " 工作目录"} titleId="wb-projects-title" variant="dialog" notice={notice} onClose={onClose}>
+    <WebBridgeDialog title={"切换 " + resolvedChannelLabel + " 工作目录"} titleId="wb-projects-title" variant="dialog" notice={notice} onClose={onClose}>
         {currentFolder && !currentInSaved && (
           <div className="project-list" style={{ marginTop: 0, marginBottom: 8 }}>
             <div className="project-item">

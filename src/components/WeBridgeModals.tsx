@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ChannelConfig, ChannelDefaults, ChannelMatrix, ChannelSnapshot } from "../hooks/useChannelMatrix";
+import { GptSettingsDialog } from "./ChannelMatrixPanels";
 import { ProjectSwitcherModal } from "./ProjectSwitcherModal";
 import { WebBridgeDiagnosticsModal } from "./WebBridgeDiagnosticsModal";
 import { WebBridgeDialog } from "./WebBridgeDialog";
@@ -22,6 +24,7 @@ export function WeBridgeModals(props: {
   activeModal: WebBridgeModal;
   onClose: () => void;
   channel: BridgeChannel;
+  projectsChannelLabel?: string;
   loopbackChannel: "local" | "deepSeek";
   page: WebBridgePage;
   isDeepSeek: boolean;
@@ -40,13 +43,25 @@ export function WeBridgeModals(props: {
   chooseOtherFolder: () => Promise<void>;
   webRunning: boolean;
   loopbackRunning: boolean;
+  webUrl?: string | null;
+  loopbackUrl?: string | null;
   startBridge: (
     target: BridgeChannel,
     options?: { replaceRunning?: boolean; extensionOverride?: string },
   ) => Promise<boolean>;
+  stopBridge: (target: BridgeChannel) => Promise<void>;
+  gptFocused?: boolean;
+  gptSnapshot?: ChannelSnapshot;
+  gptDefaults?: ChannelDefaults;
+  onUpdateGpt?: (patch: Partial<ChannelConfig>) => Promise<void>;
+  onRunGpt?: (operation: () => Promise<unknown>) => Promise<void>;
+  onCopyText?: (value: string, key: string) => Promise<unknown>;
+  onOpenGptGuide?: () => void;
   currentPerm: PermissionLevel;
   currentShellEnabled: boolean;
+  currentShellAutoApprove: boolean;
   updateShellEnabled: (enabled: boolean) => void;
+  updateShellAutoApprove: (enabled: boolean) => void;
   updateAutoStart: (enabled: boolean) => void;
   allowListFiles: boolean;
   wakeOnApproval: boolean;
@@ -77,6 +92,7 @@ export function WeBridgeModals(props: {
   saveExtensionOrigin: (target: "local" | "deepSeek", nextOrigin: string) => Promise<void>;
   savePresets: (next: PresetCommand[]) => Promise<void>;
   createStaticClient: (name: string, redirectUri: string) => Promise<void>;
+  matrix?: ChannelMatrix;
   status: WebBridgeStatus | null;
   idleLogs: LogEntry[];
   localIdleLogs: LogEntry[];
@@ -97,6 +113,7 @@ export function WeBridgeModals(props: {
     activeModal,
     onClose,
     channel,
+    projectsChannelLabel,
     loopbackChannel,
     page,
     isDeepSeek,
@@ -115,10 +132,22 @@ export function WeBridgeModals(props: {
     chooseOtherFolder,
     webRunning,
     loopbackRunning,
+    webUrl,
+    loopbackUrl,
     startBridge,
+    stopBridge,
+    gptFocused,
+    gptSnapshot,
+    gptDefaults,
+    onUpdateGpt,
+    onRunGpt,
+    onCopyText,
+    onOpenGptGuide,
     currentPerm,
     currentShellEnabled,
+    currentShellAutoApprove,
     updateShellEnabled,
+    updateShellAutoApprove,
     updateAutoStart,
     allowListFiles,
     wakeOnApproval,
@@ -149,6 +178,7 @@ export function WeBridgeModals(props: {
     saveExtensionOrigin,
     savePresets,
     createStaticClient,
+    matrix,
     status,
     idleLogs,
     localIdleLogs,
@@ -165,8 +195,9 @@ export function WeBridgeModals(props: {
     return (
       <ProjectSwitcherModal
         channel={channel}
-        currentFolder={selectedFolder}
-        savedFolders={savedFolders}
+        channelLabel={gptFocused ? "GPT Chat" : projectsChannelLabel}
+        currentFolder={gptFocused ? gptSnapshot?.workspace_path ?? "" : selectedFolder}
+        savedFolders={matrix?.global_defaults.recent_folders ?? savedFolders}
         busy={busy}
         onSelectFolder={(target) => void run(() => selectFolder(target))}
         onRemoveFolder={(target) => void run(() => removeFolder(target))}
@@ -178,16 +209,55 @@ export function WeBridgeModals(props: {
     );
   }
 
+  if (activeModal === "settings" && gptFocused) {
+    return (
+      <GptSettingsDialog
+        snapshot={gptSnapshot}
+        defaults={gptDefaults}
+        surfaceTheme={surfaceTheme}
+        onChangeSurfaceTheme={onChangeSurfaceTheme}
+        allowListFiles={allowListFiles}
+        wakeOnApproval={wakeOnApproval}
+        onChangeAllowListFiles={setAllowListFiles}
+        onChangeWakeOnApproval={setWakeOnApproval}
+        presets={currentPresets}
+        onSavePresets={(next) => void run(() => savePresets(next))}
+        busy={busy}
+        copiedKey={copiedKey}
+        notice={toast}
+        run={onRunGpt ?? run}
+        update={onUpdateGpt ?? (async () => {})}
+        copy={onCopyText ?? (async () => {})}
+        setMessage={setMessage}
+        onOpenGuide={onOpenGptGuide}
+        close={onClose}
+      />
+    );
+  }
+
   if (activeModal === "settings") {
+    const endpointUrl = page === "web" ? webUrl : loopbackUrl;
     return (
       <WebBridgeSettingsModal
         isRunning={channel === "web" ? webRunning : loopbackRunning}
         page={page}
         webRunning={webRunning}
-        onRestartWeb={() => void run(() => startBridge("web"))}
+        endpointUrl={endpointUrl}
+        copiedKey={copiedKey}
+        onCopyEndpoint={(tokenOnly) => {
+          if (endpointUrl) {
+            void copyConnection(
+              endpointUrl,
+              tokenOnly,
+              channel,
+              `settings-${page}-${tokenOnly ? "token" : "url"}`,
+            );
+          }
+        }}
         busy={busy}
         permissionLevel={currentPerm}
         shellEnabled={currentShellEnabled}
+        shellAutoApprove={currentShellAutoApprove}
         allowListFiles={allowListFiles}
         wakeOnApproval={wakeOnApproval}
         autoStart={currentAutoStart}
@@ -205,6 +275,7 @@ export function WeBridgeModals(props: {
         staticCreds={staticCreds}
         onChangePermission={(mode) => void run(() => changePermission(mode))}
         onChangeShellEnabled={updateShellEnabled}
+        onChangeShellAutoApprove={updateShellAutoApprove}
         onChangeAllowListFiles={setAllowListFiles}
         onChangeWakeOnApproval={setWakeOnApproval}
         onChangeAutoStart={updateAutoStart}
@@ -288,7 +359,9 @@ export function WeBridgeModals(props: {
   if (activeModal === "diagnostics") {
     return (
       <WebBridgeDiagnosticsModal
+        matrix={matrix}
         status={status}
+        gptSnapshot={gptSnapshot}
         idleLogs={idleLogs}
         localIdleLogs={localIdleLogs}
         deepseekIdleLogs={deepseekIdleLogs}
@@ -303,9 +376,28 @@ export function WeBridgeModals(props: {
             `diag-${target}-${tokenOnly ? "token" : "url"}`,
           )
         }
+        onCopyGptValue={onCopyText ? (value, key) => void onCopyText(value, key) : undefined}
+        onCopyGptToken={
+          onCopyText
+            ? () =>
+                void run(async () => {
+                  const connection = await invoke<{ token: string }>(
+                    "gemini_web_loopback_connection",
+                    { channel: "gpt_chat" },
+                  );
+                  await onCopyText(connection.token, "diag-gpt-token");
+                })
+            : undefined
+        }
         onClearLogs={(target) =>
           void run(async () => {
-            for (const ch of target === "all" ? (["web", "local", "deepSeek"] as const) : [target]) {
+            const targets =
+              target === "all"
+                ? (["web", "local", "deepSeek", "gpt_chat"] as const)
+                : target === "gptChat"
+                  ? (["gpt_chat"] as const)
+                  : [target];
+            for (const ch of targets) {
               await invoke("gemini_web_clear_logs", { channel: ch });
             }
           })

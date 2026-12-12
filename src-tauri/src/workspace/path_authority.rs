@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 mod helpers;
-pub use helpers::{workspace_input_path_valid, workspace_relative_path_valid};
+pub use helpers::workspace_input_path_valid;
 pub(crate) use helpers::is_verbatim_path;
 use helpers::*;
 
@@ -48,6 +48,7 @@ struct WindowsFileIdentity {
 
 #[cfg(windows)]
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) struct WorkspaceLifetimePin {
     _file: File,
     identity: WindowsFileIdentity,
@@ -55,6 +56,7 @@ pub(crate) struct WorkspaceLifetimePin {
 }
 
 #[cfg(windows)]
+#[cfg(test)]
 impl WorkspaceLifetimePin {
     pub(crate) fn validate_current(&self) -> Result<(), PathAuthorityError> {
         let current = WorkspaceResolver::active_workspace(&self.execution_root)?;
@@ -77,9 +79,11 @@ impl WorkspaceLifetimePin {
 
 #[cfg(not(windows))]
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) struct WorkspaceLifetimePin;
 
 #[cfg(not(windows))]
+#[cfg(test)]
 impl WorkspaceLifetimePin {
     pub(crate) fn validate_current(&self) -> Result<(), PathAuthorityError> {
         Ok(())
@@ -130,9 +134,10 @@ impl ValidatedPathHandle {
         }
     }
 
-    pub(crate) fn into_file(self) -> File {
-        let handle = self.handle;
-        std::mem::forget(self);
+    pub(crate) fn into_file(mut self) -> File {
+        // Transfer only the OS handle; let Drop release the owned path and any
+        // other fields normally. Forgetting self leaked final_path on each read.
+        let handle = std::mem::replace(&mut self.handle, INVALID_HANDLE_VALUE);
         unsafe { File::from_raw_handle(handle as RawHandle) }
     }
 }
@@ -140,7 +145,9 @@ impl ValidatedPathHandle {
 #[cfg(windows)]
 impl Drop for ValidatedPathHandle {
     fn drop(&mut self) {
-        unsafe { CloseHandle(self.handle) };
+        if self.handle != INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(self.handle) };
+        }
     }
 }
 
@@ -186,33 +193,7 @@ impl WorkspaceResolver {
         }
     }
 
-    pub(crate) fn workspace_identity_token(&self) -> Option<String> {
-        #[cfg(windows)]
-        {
-            self.root_identity.map(|identity| {
-                format!(
-                    "win32-file-id:{:08x}:{:016x}",
-                    identity.volume_serial, identity.file_index
-                )
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
-    }
-
-    pub(crate) fn matches_workspace_identity_token(
-        &self,
-        expected: &str,
-    ) -> Result<(), PathAuthorityError> {
-        self.validate_root_identity()?;
-        self.workspace_identity_token()
-            .filter(|current| current == expected)
-            .map(|_| ())
-            .ok_or(PathAuthorityError::OutsideAuthority)
-    }
-
+    #[cfg(test)]
     pub(crate) fn pin_active_workspace_lifetime(
         root: &Path,
     ) -> Result<WorkspaceLifetimePin, PathAuthorityError> {
@@ -504,6 +485,7 @@ impl WorkspaceResolver {
     }
 
     #[cfg(windows)]
+    #[cfg(test)]
     pub(crate) fn open_move_root_validated_handle(
         &self,
         path: &Path,
@@ -513,6 +495,7 @@ impl WorkspaceResolver {
     }
 
     #[cfg(windows)]
+    #[cfg(test)]
     pub(crate) fn open_entry_validated_handle(
         &self,
         path: &Path,
@@ -527,6 +510,7 @@ impl WorkspaceResolver {
     }
 
     #[cfg(windows)]
+    #[cfg(test)]
     pub(crate) fn open_move_entry_validated_handle(
         &self,
         path: &Path,
@@ -536,6 +520,7 @@ impl WorkspaceResolver {
     }
 
     #[cfg(windows)]
+    #[cfg(test)]
     pub(crate) fn open_write_locked_validated_handle(
         &self,
         path: &Path,

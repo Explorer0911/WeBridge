@@ -1,31 +1,17 @@
-﻿#[cfg(windows)]
+#[cfg(windows)]
 mod autostart;
-mod background;
+mod startup_mode;
+mod folder_picker;
+mod elevation;
 #[cfg(windows)]
 mod single_instance;
-#[cfg(windows)]
-mod startup;
-mod startup_profile;
 mod update;
 
+pub use startup_mode::StartupMode;
+pub(crate) use folder_picker::pick_windows_workspace_folder;
+pub(crate) use elevation::current_process_is_elevated;
 #[cfg(windows)]
-pub use autostart::{
-    AutostartError, AutostartManager, CURRENT_USER_RUN_KEY, WEBRIDGE_RUN_VALUE,
-};
-pub use background::{
-    BackgroundRecoveryAction, DesktopBackendHandle, DesktopExitError, DesktopLifecycle,
-    DesktopRuntimeReconcileError, DesktopRuntimeStartError, ExitRuntime, PrivilegeExit,
-    ShutdownReport, StartupMode, attention_action, recovery_action, shutdown_in_security_order,
-};
+pub use autostart::{AutostartError, AutostartManager, CURRENT_USER_RUN_KEY, WEBRIDGE_RUN_VALUE};
 #[cfg(windows)]
 pub use single_instance::{SingleInstanceAcquire, SingleInstanceError, SingleInstanceGuard};
-#[cfg(windows)]
-pub use startup::{
-    DesktopStartupError, DesktopStartupOutcome, StartupSuppression, configure_desktop_startup,
-    manual_stop_services,
-};
-pub use startup_profile::{
-    STARTUP_PROFILE_FILE_NAME, STARTUP_PROFILE_SCHEMA_VERSION, StartupProfile, StartupProfileError,
-    StartupProfileStore,
-};
 pub use update::{GitHubReleaseSource, ReleaseSource, UpdateChecker, UpdateFetchError};

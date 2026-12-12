@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { normalizeExtensionInput } from "../components/SetupWizard";
+import { legacyChannelId, setChannelEnabled, updateChannelConfig, permissionToChannel } from "./channelActions";
 import {
   bridgeChannelNames,
   type BridgeChannel,
   type PermissionLevel,
   type PresetCommand,
-  type SavedConfig,
   type StaticClientCreds,
   type TailscaleEngine,
   type TunnelSnapshot,
@@ -39,27 +39,10 @@ export function useBridgeActions(params: {
   nodeHostname: string;
   tailscaleAuthKey: string;
   setTailscaleAuthKey: (value: string) => void;
-  webPermission: PermissionLevel;
-  localPermission: PermissionLevel;
-  deepseekPermission: PermissionLevel;
-  allowListFiles: boolean;
-  wakeOnApproval: boolean;
-  webAutoStart: boolean;
-  studioAutoStart: boolean;
-  deepseekAutoStartFlag: boolean;
-  rememberSelectedFolders: boolean;
   extensionOrigin: string;
   deepseekExtensionOrigin: string;
-  setWebFolder: (value: string) => void;
-  setLocalFolder: (value: string) => void;
-  setDeepseekFolder: (value: string) => void;
-  setRecentFolders: (value: string[]) => void;
   setExtensionOrigin: (value: string) => void;
   setDeepseekExtensionOrigin: (value: string) => void;
-  setPermissionLevel: (value: PermissionLevel) => void;
-  setLocalPermissionLevel: (value: PermissionLevel) => void;
-  setDeepseekPermissionLevel: (value: PermissionLevel) => void;
-  setPresets: (value: PresetCommand[]) => void;
 }) {
   const {
     channel,
@@ -87,27 +70,10 @@ export function useBridgeActions(params: {
     nodeHostname,
     tailscaleAuthKey,
     setTailscaleAuthKey,
-    webPermission,
-    localPermission,
-    deepseekPermission,
-    allowListFiles,
-    wakeOnApproval,
-    webAutoStart,
-    studioAutoStart,
-    deepseekAutoStartFlag,
-    rememberSelectedFolders,
     extensionOrigin,
     deepseekExtensionOrigin,
-    setWebFolder,
-    setLocalFolder,
-    setDeepseekFolder,
-    setRecentFolders,
     setExtensionOrigin,
     setDeepseekExtensionOrigin,
-    setPermissionLevel,
-    setLocalPermissionLevel,
-    setDeepseekPermissionLevel,
-    setPresets,
   } = params;
 
   const [busy, setBusy] = useState(false);
@@ -175,72 +141,42 @@ export function useBridgeActions(params: {
         return false;
       }
       if (target === "web" && webRunning && replaceRunning) {
-        await invoke("gemini_web_stop", { channel: "web" });
+        await setChannelEnabled("gemini_web", false);
         setStaticCreds(null);
       }
 
       const authKey =
         target === "web" && tailscaleEngine === "embedded" ? tailscaleAuthKey.trim() : "";
       if (target === "web") setTailscaleAuthKey("");
-      await invoke("gemini_web_start", {
-        channel: target,
-        config: {
-          folder: currentWebFolder,
-          localFolder: currentLocalFolder,
-          deepseekFolder: currentDeepseekFolder,
-          tunnelMode: target === "web" ? "tailscale" : "local",
-          tailscaleEngine,
-          tailscaleHostname: nodeHostname,
-          tailscaleAuthKey: authKey || null,
-          permissionLevel: webPermission,
-          localPermissionLevel: localPermission,
-          deepseekPermissionLevel: deepseekPermission,
-          allowListFiles,
-          wakeOnApproval,
-          autoStart: webAutoStart,
-          localAutoStart: studioAutoStart,
-          deepseekAutoStart: deepseekAutoStartFlag,
-          rememberFolders: rememberSelectedFolders,
-          localPort: target === "local" ? fixedPort : undefined,
-          deepseekPort: target === "deepSeek" ? fixedDeepseekPort : undefined,
-          extensionOrigin:
-            (target === "local"
-              ? normalizeExtensionInput(extensionOverride ?? extensionOrigin)
-              : normalizeExtensionInput(extensionOrigin)) || null,
-          deepseekExtensionOrigin:
-            (target === "deepSeek"
-              ? normalizeExtensionInput(extensionOverride ?? deepseekExtensionOrigin)
-              : normalizeExtensionInput(deepseekExtensionOrigin)) || null,
-        },
+      await setChannelEnabled(legacyChannelId[target], true, {
+        ...(target === "web" ? {
+          tailscale_engine: tailscaleEngine,
+          tailscale_hostname: nodeHostname,
+          tailscale_auth_key: authKey || undefined,
+        } : {
+          bind_port: target === "local" ? fixedPort : fixedDeepseekPort,
+          extension_origin: normalizeExtensionInput(extensionOverride ?? (target === "local" ? extensionOrigin : deepseekExtensionOrigin)),
+        }),
       });
       return true;
     },
     [
-      allowListFiles,
       currentDeepseekFolder,
       currentLocalFolder,
       currentWebFolder,
       deepseekExtensionOrigin,
-      deepseekPermission,
-      deepseekAutoStartFlag,
       extensionOrigin,
       fixedDeepseekPort,
       fixedPort,
       invalidDeepseekPort,
       invalidHostname,
       invalidLocalPort,
-      localPermission,
       nodeHostname,
-      rememberSelectedFolders,
       setActiveModal,
       setMessage,
       setTailscaleAuthKey,
-      studioAutoStart,
       tailscaleAuthKey,
       tailscaleEngine,
-      wakeOnApproval,
-      webAutoStart,
-      webPermission,
       webRunning,
       wizardStep,
     ],
@@ -280,7 +216,7 @@ export function useBridgeActions(params: {
           changeWizardStep(3);
           return;
         }
-        await invoke("gemini_web_stop", { channel });
+        await setChannelEnabled(legacyChannelId[channel], false);
       }
       if ((await startBridge(channel)) && !retry) changeWizardStep(3);
     },
@@ -302,7 +238,7 @@ export function useBridgeActions(params: {
       if (channel === "web" || origin !== loopbackGuide?.rejectedOrigin) {
         throw new Error("扩展来源已变化，请核对后重试。");
       }
-      await invoke("gemini_web_stop", { channel });
+      await setChannelEnabled(legacyChannelId[channel], false);
       if (await startBridge(channel, { extensionOverride: origin })) {
         (channel === "local" ? setExtensionOrigin : setDeepseekExtensionOrigin)(origin);
         setMessage("已信任显示的扩展来源，请在浏览器扩展中重新连接。");
@@ -320,23 +256,12 @@ export function useBridgeActions(params: {
 
   const changePermission = useCallback(
     async (mode: PermissionLevel) => {
-      const message = await invoke<string>("gemini_web_set_permission", {
-        permissionLevel: mode,
-        channel,
-      });
-      (channel === "web"
-        ? setPermissionLevel
-        : channel === "local"
-          ? setLocalPermissionLevel
-          : setDeepseekPermissionLevel)(mode);
-      setMessage(message);
+      await updateChannelConfig(legacyChannelId[channel], { permission_level: permissionToChannel[mode] });
+      setMessage("已更新通道权限");
     },
     [
       channel,
-      setDeepseekPermissionLevel,
-      setLocalPermissionLevel,
       setMessage,
-      setPermissionLevel,
     ],
   );
 
@@ -350,7 +275,7 @@ export function useBridgeActions(params: {
 
   const stopBridge = useCallback(
     async (target: BridgeChannel) => {
-      await invoke("gemini_web_stop", { channel: target });
+      await setChannelEnabled(legacyChannelId[target], false);
       if (target === "web") setStaticCreds(null);
       setMessage(
         target === "web"
@@ -362,7 +287,7 @@ export function useBridgeActions(params: {
   );
 
   const resetEmbeddedTailscale = useCallback(async () => {
-    await invoke("gemini_web_stop", { channel: "web" });
+    await setChannelEnabled("gemini_web", false);
     setStaticCreds(null);
     return invoke<boolean>("gemini_web_tailscale_reset");
   }, []);
@@ -397,20 +322,10 @@ export function useBridgeActions(params: {
 
   const selectFolder = useCallback(
     async (target: string) => {
-      const message = await invoke<string>("gemini_web_set_folder", {
-        folder: target,
-        channel,
-      });
-      (channel === "web"
-        ? setWebFolder
-        : channel === "local"
-          ? setLocalFolder
-          : setDeepseekFolder)(target);
-      const saved = await invoke<SavedConfig>("gemini_web_load_config");
-      setRecentFolders(saved.recentFolders ?? []);
-      setMessage(message);
+      await updateChannelConfig(legacyChannelId[channel], { workspace_path: target, follow_global_workspace: false });
+      setMessage("已切换工作目录");
     },
-    [channel, setDeepseekFolder, setLocalFolder, setMessage, setRecentFolders, setWebFolder],
+    [channel, setMessage],
   );
 
   const chooseOtherFolder = useCallback(async () => {
@@ -421,40 +336,31 @@ export function useBridgeActions(params: {
 
   const saveFolder = useCallback(
     async (path: string) => {
-      setRecentFolders(await invoke<string[]>("gemini_web_save_folder", { folder: path }));
+      await invoke<string[]>("gemini_web_save_folder", { folder: path });
       setMessage("已记住当前目录");
     },
-    [setMessage, setRecentFolders],
+    [setMessage],
   );
 
   const removeFolder = useCallback(
     async (path: string) => {
-      setRecentFolders(
-        await invoke<string[]>("gemini_web_remove_saved_folder", { folder: path }),
-      );
+      await invoke<string[]>("gemini_web_remove_saved_folder", { folder: path });
     },
-    [setRecentFolders],
+    [],
   );
 
   const saveExtensionOrigin = useCallback(
     async (target: "local" | "deepSeek", nextOrigin: string) => {
       const normalized = normalizeExtensionInput(nextOrigin);
+      await updateChannelConfig(legacyChannelId[target], { extension_origin: normalized || null });
       if (target === "local") {
         setExtensionOrigin(normalized);
       } else {
         setDeepseekExtensionOrigin(normalized);
       }
-      if (loopbackRunning) {
-        await invoke("gemini_web_stop", { channel: target });
-        await startBridge(target, { extensionOverride: normalized });
-        setMessage(
-          `已更新 ${bridgeChannelNames[target]} 扩展来源并自动重启本机直连。`,
-        );
-      } else {
-        setMessage(
-          `已更新 ${bridgeChannelNames[target]} 扩展来源，下次启动直连时生效。`,
-        );
-      }
+      setMessage(loopbackRunning
+        ? `已更新 ${bridgeChannelNames[target]} 扩展来源并自动重启本机直连。`
+        : `已保存 ${bridgeChannelNames[target]} 扩展来源。`);
     },
     [
       loopbackRunning,
@@ -468,10 +374,9 @@ export function useBridgeActions(params: {
   const savePresets = useCallback(
     async (next: PresetCommand[]) => {
       const res = await invoke<string>("gemini_web_set_presets", { presets: next });
-      setPresets(next);
       setMessage(res);
     },
-    [setMessage, setPresets],
+    [setMessage],
   );
 
   const copyText = useCallback(

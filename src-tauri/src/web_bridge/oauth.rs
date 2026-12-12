@@ -11,7 +11,7 @@ use std::{
 };
 use tauri::Url;
 
-use crate::mcp::server::HttpRequest;
+use crate::http_request::HttpRequest;
 
 use super::HttpReply;
 
@@ -360,9 +360,7 @@ impl BuiltinOAuth {
         let rate_key = rate_key_for_request(req);
         let mut guard = self.state.lock().map_err(|_| 60_u64)?;
         guard.prune();
-        if let Err(retry) = guard.bearer_fail_limiter.check(&rate_key) {
-            return Err(retry);
-        }
+        guard.bearer_fail_limiter.check(&rate_key)?;
         let Some((scheme, token)) = header.and_then(|h| h.split_once(' ')) else {
             return Ok(None);
         };
@@ -428,7 +426,7 @@ impl BuiltinOAuth {
                 expires_at_ms: p.expires_at_ms,
             })
             .collect();
-        pending.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+        pending.sort_by_key(|a| std::cmp::Reverse(a.created_at_ms));
 
         let mut access_exp: BTreeMap<&str, u64> = BTreeMap::new();
         let mut has_refresh: BTreeMap<&str, bool> = BTreeMap::new();
@@ -469,7 +467,7 @@ impl BuiltinOAuth {
                 })
             })
             .collect();
-        approved.sort_by(|a, b| b.authorized_at_ms.cmp(&a.authorized_at_ms));
+        approved.sort_by_key(|a| std::cmp::Reverse(a.authorized_at_ms));
         (pending, approved)
     }
 

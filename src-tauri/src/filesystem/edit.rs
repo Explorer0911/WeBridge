@@ -152,13 +152,6 @@ impl CodingEditService {
         self.apply_patch_with_expected(patch, Some(expected))
     }
 
-    pub(crate) fn apply_patch_to_current(
-        &self,
-        patch: &str,
-    ) -> Result<Vec<String>, CodingEditError> {
-        self.apply_patch_with_expected(patch, None)
-    }
-
     fn apply_patch_with_expected(
         &self,
         patch: &str,

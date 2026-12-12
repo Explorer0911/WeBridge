@@ -2,8 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useBridgeActions } from "../hooks/useBridgeActions";
+import { legacyChannelId, updateChannelConfig, updateSharedSettings } from "../hooks/channelActions";
 import { useBridgeStatus } from "../hooks/useBridgeStatus";
 import { useChannelProjection } from "../hooks/useChannelProjection";
+import { connectionEvidenceLabel } from "./connectionDiagnostics";
+import { ChannelStatusBar } from "./ChannelStatusBar";
+import { ChannelWorkspaceBar } from "./ChannelWorkspaceBar";
 import { ChannelPageIcon } from "./BrandIcons";
 import { needsSetupWizard, SetupWizard, type GuideLink } from "./SetupWizard";
 import {
@@ -11,6 +15,9 @@ import {
   ApprovalsAndTasksSection,
   OAuthApprovalsSection,
 } from "./WeBridgeActivityAndApprovals";
+import { GptChannelPanel } from "./ChannelMatrixPanels";
+import { GptTunnelWizardDialog } from "./GptTunnelWizardDialog";
+import { pageChannel, useChannelMatrix, type ChannelConfig, type ChannelId } from "../hooks/useChannelMatrix";
 import { WeBridgeModals } from "./WeBridgeModals";
 import {
   type PermissionLevel,
@@ -25,7 +32,6 @@ import {
   isToolCallLog,
   parseActivityLog,
   readSavedSurfaceTheme,
-  shortPermissionLabels,
 } from "./webBridgeTypes";
 
 export {
@@ -51,23 +57,16 @@ export function GeminiWeb({
   initialModal?: WebBridgeModal;
   initialToast?: { text: string; isError?: boolean } | null;
 }) {
-  const [page, setPage] = useState<WebBridgePage>(
-    initialPage ?? "web",
-  );
+  const [lastNonGptPage, setPage] = useState<WebBridgePage>(initialPage ?? "web");
+  const { matrix, error: matrixError, lastUpdatedMs, focusedChannelId, focus, refreshMatrix } = useChannelMatrix(initialPage);
+  const [gptGuideOpen, setGptGuideOpen] = useState(false);
+  const [gptEnabled, setGptEnabled] = useState(false);
+  const gptFocused = focusedChannelId === "gpt_chat";
+  const page: WebBridgePage = focusedChannelId === "google_studio" ? "aistudio" : focusedChannelId === "deepseek_web" ? "deepseek" : gptFocused ? lastNonGptPage : "web";
   const [activeModal, setActiveModal] = useState<WebBridgeModal>(initialModal);
   const {
     wizardStep: loadedWizardStep,
     setWizardStep,
-    webFolder,
-    setWebFolder,
-    localFolder,
-    setLocalFolder,
-    deepseekFolder,
-    setDeepseekFolder,
-    recentFolders,
-    setRecentFolders,
-    rememberFolders,
-    setRememberFolders,
     tailscaleEngine,
     setTailscaleEngine,
     tailscaleHostname,
@@ -82,30 +81,8 @@ export function GeminiWeb({
     setExtensionOrigin,
     deepseekExtensionOrigin,
     setDeepseekExtensionOrigin,
-    permissionLevel,
-    setPermissionLevel,
-    localPermissionLevel,
-    setLocalPermissionLevel,
-    deepseekPermissionLevel,
-    setDeepseekPermissionLevel,
-    shellEnabledByChannel,
-    setShellEnabledByChannel,
     allowListFiles,
-    setAllowListFiles,
     wakeOnApproval,
-    setWakeOnApproval,
-    autoStart,
-    setAutoStart,
-    localAutoStart,
-    setLocalAutoStart,
-    deepseekAutoStart,
-    setDeepseekAutoStart,
-    presets,
-    setPresets,
-    status,
-    idleLogs,
-    localIdleLogs,
-    deepseekIdleLogs,
     statusUnavailable,
     nowMs,
     refresh,
@@ -114,29 +91,26 @@ export function GeminiWeb({
     initialStatus,
     initialModal,
     hasInitialPage: initialPage !== undefined,
+    matrix, matrixError, lastUpdatedMs, refreshMatrix,
   });
-
-  const cyclePermissionLevel = () => {
-    const order: PermissionLevel[] = ["approval", "autoRead", "directReadWrite"];
-    const idx = order.indexOf(currentPerm);
-    const next = order[idx >= 0 && idx + 1 < order.length ? idx + 1 : 0];
-    void run(() => changePermission(next));
-  };
 
   const updateAutoStart = (enabled: boolean) =>
     void run(async () => {
-      const message = await invoke<string>("gemini_web_set_auto_start", { enabled, channel });
-      (channel === "web" ? setAutoStart : isDeepSeek ? setDeepseekAutoStart : setLocalAutoStart)(enabled);
-      setMessage(message);
+      await updateChannelConfig(legacyChannelId[channel], { autostart: enabled });
+      setMessage("已更新通道设置");
     });
 
   const updateShellEnabled = (enabled: boolean) =>
     void run(async () => {
-      const message = await invoke<string>("gemini_web_set_shell_enabled", { enabled, channel });
-      setShellEnabledByChannel((current) => ({ ...current, [channel]: enabled }));
-      setMessage(message);
+      await updateChannelConfig(legacyChannelId[channel], { shell_enabled: enabled });
+      setMessage("已更新通道设置");
     });
 
+  const updateShellAutoApprove = (enabled: boolean) =>
+    void run(async () => {
+      await updateChannelConfig(legacyChannelId[channel], { shell_auto_approve: enabled });
+      setMessage("已更新通道设置");
+    });
   const initialWizardStep =
     initialConfig && !initialStatus && !initialModal && initialPage === undefined && needsSetupWizard(initialConfig)
       ? 1
@@ -182,19 +156,11 @@ export function GeminiWeb({
     loopbackLabel,
     loopbackFolder,
     selectedFolder,
-    workspaceLabel,
-    folderParent,
-    projectName,
     savedFolders,
     rememberSelectedFolders,
-    webPermission,
-    localPermission,
-    deepseekPermission,
     currentPerm,
     currentShellEnabled,
-    webAutoStart,
-    studioAutoStart,
-    deepseekAutoStartFlag,
+    currentShellAutoApprove,
     currentAutoStart,
     currentPresets,
     nodeHostname,
@@ -216,32 +182,16 @@ export function GeminiWeb({
     approvedClients,
     pendingFiles,
     presetTasks,
-    recentChanges,
     activity,
     webDotClass,
     webConnected,
     webConnecting,
     webStatusTitle,
   } = useChannelProjection({
-    page,
-    status,
-    webFolder,
-    localFolder,
-    deepseekFolder,
-    recentFolders,
-    rememberFolders,
-    tailscaleEngine,
+    page, matrix, status: matrix ? null : initialStatus,
     tailscaleHostname,
     localPort,
     deepseekPort,
-    permissionLevel,
-    localPermissionLevel,
-    deepseekPermissionLevel,
-    shellEnabledByChannel,
-    autoStart,
-    localAutoStart,
-    deepseekAutoStart,
-    presets,
   });
 
   useEffect(() => {
@@ -266,6 +216,7 @@ export function GeminiWeb({
     setExpandedChange(null);
     setFullTextMode({});
     setPage(next);
+    void focus(pageChannel[next]).catch((error) => setMessage(String(error), true));
   }
 
   const {
@@ -319,31 +270,17 @@ export function GeminiWeb({
     nodeHostname,
     tailscaleAuthKey,
     setTailscaleAuthKey,
-    webPermission,
-    localPermission,
-    deepseekPermission,
-    allowListFiles,
-    wakeOnApproval,
-    webAutoStart,
-    studioAutoStart,
-    deepseekAutoStartFlag,
-    rememberSelectedFolders,
     extensionOrigin,
     deepseekExtensionOrigin,
-    setWebFolder,
-    setLocalFolder,
-    setDeepseekFolder,
-    setRecentFolders,
     setExtensionOrigin,
     setDeepseekExtensionOrigin,
-    setPermissionLevel,
-    setLocalPermissionLevel,
-    setDeepseekPermissionLevel,
-    setPresets,
   });
 
+  const handleChangePermission = async (mode: PermissionLevel) => {
+    await changePermission(mode);
+  };
   const canReauthorizeFromBanner =
-    tailscaleEngine === "embedded" && (status?.tailscaleEngine ?? tailscaleEngine) === "embedded";
+    tailscaleEngine === "embedded" && (matrix?.shared_settings.tailscale_engine ?? initialStatus?.tailscaleEngine ?? tailscaleEngine) === "embedded";
   const reauthorizeButton = canReauthorizeFromBanner && (
     <button type="button" className="secondary wb-btn-sm" disabled={busy} onClick={requestTailscaleReauthorization}>
       重新授权
@@ -391,7 +328,38 @@ export function GeminiWeb({
     />
   );
 
-  if (wizardStep !== null) {
+  useEffect(() => {
+    const selected = (Object.keys(pageChannel) as WebBridgePage[]).find((entry) => pageChannel[entry] === focusedChannelId);
+    if (selected) setPage(selected);
+  }, [focusedChannelId]);
+
+  const matrixTheme = matrix?.global_defaults.theme;
+  const initializedMatrixTheme = useRef(false);
+  useEffect(() => {
+    if (!matrixTheme) return;
+    if (!initializedMatrixTheme.current && matrixTheme === "default" && readSavedSurfaceTheme() !== "default") {
+      initializedMatrixTheme.current = true;
+      return;
+    }
+    initializedMatrixTheme.current = true;
+    const theme = matrixTheme === "blue" ? "crystal" : matrixTheme === "plaster" ? "alabaster" : "default";
+    setSurfaceTheme(theme);
+    applySurfaceTheme(theme);
+  }, [matrixTheme]);
+
+  useEffect(() => {
+    const channelStatus = matrix?.channels.gpt_chat?.status;
+    if (channelStatus) setGptEnabled(channelStatus === "ready");
+  }, [matrix?.channels.gpt_chat?.status]);
+
+  const gpt = matrix?.channels.gpt_chat;
+  const updateChannel = (channelId: ChannelId, patch: Partial<ChannelConfig>) => run(async () => {
+    await updateChannelConfig(channelId, patch);
+    // run() refreshes the single channel matrix after the operation.
+  });
+  const gptConnected = gpt ? gpt.status === "ready" : gptEnabled;
+  const gptConnecting = gpt?.status === "starting";
+  if (wizardStep !== null && !gptFocused) {
     return (
       <SetupWizard
         key={channel}
@@ -400,6 +368,7 @@ export function GeminiWeb({
         folder={selectedFolder}
         permission={currentPerm}
         shellEnabled={currentShellEnabled}
+        shellAutoApprove={currentShellAutoApprove}
         port={loopbackPort}
         invalidPort={channel !== "web" && invalidLoopbackPort}
         tunnel={webTunnel ?? null}
@@ -413,9 +382,15 @@ export function GeminiWeb({
         notice={toast}
         onStep={changeWizardStep}
         onChooseChannel={(choice) => changePage(choice === "web" ? "web" : choice === "local" ? "aistudio" : "deepseek")}
+        onChooseGpt={() => void run(async () => {
+          await finishWizard();
+          await focus("gpt_chat");
+          setGptGuideOpen(true);
+        })}
         onChooseFolder={() => void run(chooseOtherFolder)}
-        onPermission={(mode) => void run(() => changePermission(mode))}
+        onPermission={(mode) => void run(() => handleChangePermission(mode))}
         onToggleShellEnabled={updateShellEnabled}
+        onToggleShellAutoApprove={updateShellAutoApprove}
         onPort={isDeepSeek ? setDeepseekPort : setLocalPort}
         onChangeExtensionOrigin={(value) => {
           if (channel === "local") setExtensionOrigin(value);
@@ -459,7 +434,7 @@ export function GeminiWeb({
 
         const topActionsNode = (
           <div className="top-actions wb-titlebar-actions">
-            <button type="button" className="ghost wb-nav-action" onClick={openWizard}>接入向导</button>
+            <button type="button" className="ghost wb-nav-action" onClick={gptFocused ? () => setGptGuideOpen(true) : openWizard}>接入向导</button>
             <button
               type="button"
               className="ghost wb-nav-action"
@@ -484,139 +459,87 @@ export function GeminiWeb({
         <nav className="wb-page-switch" aria-label="功能页面切换">
           <button
             type="button"
-            className={`wb-page-btn ${page === "web" ? "active" : ""}`}
-            aria-current={page === "web" ? "page" : undefined}
-            aria-description={webStatusTitle}
+            className={`wb-page-btn ${!gptFocused && page === "web" ? "active" : ""} ${webRunning ? "is-open" : ""}`}
+            aria-current={!gptFocused && page === "web" ? "page" : undefined}
+            aria-description={connectionEvidenceLabel(matrix?.channels.gemini_web, webStatusTitle)}
             onClick={() => changePage("web")}
           >
             <ChannelPageIcon page="web" connected={webConnected} connecting={webConnecting} />
             <span>{bridgeChannelNames.web}</span>
-            {page !== "web" && webPendingCount > 0 && (
+            {(gptFocused || page !== "web") && webPendingCount > 0 && (
               <span className="wb-page-badge" aria-label={`${webPendingCount} 项待审批`}>{webPendingCount}</span>
             )}
           </button>
           <button
             type="button"
-            className={`wb-page-btn ${page === "aistudio" ? "active" : ""}`}
-            aria-current={page === "aistudio" ? "page" : undefined}
-            aria-description={localRunning ? "已连接" : "未连接"}
+            className={`wb-page-btn ${!gptFocused && page === "aistudio" ? "active" : ""} ${localRunning ? "is-open" : ""}`}
+            aria-current={!gptFocused && page === "aistudio" ? "page" : undefined}
+            aria-description={connectionEvidenceLabel(matrix?.channels.google_studio, localRunning ? "本机监听就绪" : "未启动")}
             onClick={() => changePage("aistudio")}
           >
             <ChannelPageIcon page="aistudio" connected={localRunning} />
             <span>{bridgeChannelNames.local}</span>
-            {page !== "aistudio" && localPendingCount > 0 && (
+            {(gptFocused || page !== "aistudio") && localPendingCount > 0 && (
               <span className="wb-page-badge" aria-label={`${localPendingCount} 项待审批`}>{localPendingCount}</span>
             )}
           </button>
           <button
             type="button"
-            className={"wb-page-btn" + (isDeepSeek ? " active" : "")}
-            aria-current={isDeepSeek ? "page" : undefined}
-            aria-description={deepseekRunning ? "已连接" : "未连接"}
+            className={`wb-page-btn ${!gptFocused && isDeepSeek ? "active" : ""} ${deepseekRunning ? "is-open" : ""}`}
+            aria-current={!gptFocused && isDeepSeek ? "page" : undefined}
+            aria-description={connectionEvidenceLabel(matrix?.channels.deepseek_web, deepseekRunning ? "本机监听就绪" : "未启动")}
             onClick={() => changePage("deepseek")}
           >
             <ChannelPageIcon page="deepseek" connected={deepseekRunning} />
             <span>{bridgeChannelNames.deepSeek}</span>
-            {!isDeepSeek && deepseekPendingCount > 0 && (
+            {(gptFocused || !isDeepSeek) && deepseekPendingCount > 0 && (
               <span className="wb-page-badge" aria-label={deepseekPendingCount + " 项待审批"}>{deepseekPendingCount}</span>
             )}
           </button>
+          <button
+            type="button"
+            className={`wb-page-btn ${gptFocused ? "active" : ""} ${gptConnected ? "is-open" : ""}`}
+            aria-current={gptFocused ? "page" : undefined}
+            aria-description={connectionEvidenceLabel(gpt, gptConnected ? "隧道就绪" : gptConnecting ? "启动中" : gpt?.status === "reconnecting" ? "重连中" : "未就绪")}
+            onClick={() => {
+              setActiveModal(null);
+              void focus("gpt_chat").catch((error) => setMessage(String(error), true));
+            }}
+          >
+            <ChannelPageIcon page="gpt" connected={gptConnected} connecting={gptConnecting} />
+            <span>GPT Chat</span>
+            {!gptFocused && !!gpt?.pending.length && (
+              <span className="wb-page-badge" aria-label={gpt.pending.length + " 项待审批"}>{gpt.pending.length}</span>
+            )}
+          </button>
         </nav>
-
       </header>
-
-      <section className="wb-workspace-bar" aria-label={workspaceLabel}>
-        <div className="wb-workspace-badges" role="group" aria-label="当前策略">
-          <button
-            type="button"
-            disabled={busy}
-            className={"wb-workspace-badge" + (currentPerm === "approval" ? "" : " wb-badge-info")}
-            aria-label={`当前权限：${shortPermissionLabels[currentPerm]}，点击切换`}
-            title={`当前权限：${shortPermissionLabels[currentPerm]}（点击循环切换：读写审批 / 仅写审批 / 直接读写）`}
-            onClick={cyclePermissionLevel}
-          >
-            {shortPermissionLabels[currentPerm]}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            className={"wb-workspace-badge wb-badge-toggle" + (currentAutoStart ? " is-on" : "")}
-            aria-pressed={currentAutoStart}
-            aria-label={currentAutoStart ? "自动桥接：开" : "自动桥接：关"}
-            title={currentAutoStart ? "自动桥接：开" : "自动桥接：关"}
-            onClick={() => updateAutoStart(!currentAutoStart)}
-          >
-            自动桥接
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            className={"wb-workspace-badge wb-badge-toggle" + (currentShellEnabled ? " is-on wb-badge-warning" : "")}
-            aria-pressed={currentShellEnabled}
-            aria-label={currentShellEnabled ? "启用Shell：开" : "启用Shell：关"}
-            title={currentShellEnabled ? "启用Shell：开" : "启用Shell：关"}
-            onClick={() => updateShellEnabled(!currentShellEnabled)}
-          >
-            启用Shell
-          </button>
-        </div>
-        <div className="wb-workspace-directory">
-          <strong className="wb-workspace-heading">{workspaceLabel}</strong>
-          {selectedFolder ? (
-            <span className="wb-workspace-path" title={selectedFolder} aria-label={selectedFolder}>
-              {folderParent && <span className="wb-workspace-parent" dir="rtl"><bdi dir="ltr">{folderParent}</bdi></span>}
-              <strong className="wb-workspace-project">{projectName}</strong>
-            </span>
-          ) : (
-            <span className="wb-workspace-path wb-muted">尚未选择工作目录</span>
-          )}
-          <button
-            type="button"
-            className="ghost wb-workspace-switch"
-            aria-label={"切换 " + workspaceLabel}
-            disabled={busy}
-            onClick={() => setActiveModal("projects")}
-          >
-            切换
-          </button>
-        </div>
-      </section>
+      {gptFocused ? <GptChannelPanel snapshot={gpt} nowMs={nowMs} busy={busy} run={(operation) => run(operation)} update={(patch) => updateChannel("gpt_chat", patch)} onOpenProjects={() => setActiveModal("projects")} setMessage={setMessage} /> : <>
+      <ChannelWorkspaceBar folder={selectedFolder} permission={currentPerm} autoStart={currentAutoStart}
+        shellEnabled={currentShellEnabled} busy={busy}
+        onPermission={(mode) => void run(() => handleChangePermission(mode))}
+        onAutoStart={updateAutoStart} onShell={updateShellEnabled}
+        onOpenProjects={() => setActiveModal("projects")} />
 
       {statusUnavailable && !activeModal && (
-        <p className="wb-detail" role="status">暂时无法确认本地桥接状态，正在重试查询。</p>
+        <p className="wb-detail" role="status">{matrixError || "暂时无法确认本地桥接状态，正在重试查询。"}</p>
       )}
 
-      {page === "web" ? (
-        <div className="wb-page-body">
-          {approvalsAndTasks}
-          <div className="wb-status-hero">
-            <div className="wb-status-hero-left">
-              <span
-                className={`service-status-dot ${webDotClass}`}
-                aria-hidden="true"
-              />
-              <span className="wb-status-title">{webStatusTitle}</span>
-            </div>
-            <div className="inline-actions wb-service-controls">
-              {webRunning && webUrl && (
-                <button type="button" className="secondary wb-btn-sm" title={webUrl}
-                  onClick={() => void copyConnection(webUrl, false, "web", "web-mcp-url")}>
-                  {copiedKey === "web-mcp-url" ? "已复制地址" : "复制 MCP 地址"}
-                </button>
-              )}
-              {webRunning ? (
-                <button type="button" className="secondary service-stop wb-btn-sm" disabled={busy}
-                  onClick={() => void run(() => stopBridge("web"))}>停止桥接</button>
-              ) : (
-                <button type="button" className="primary wb-btn-sm"
-                  disabled={busy || (tailscaleEngine === "embedded" && invalidHostname)}
-                  onClick={() => void run(() => startBridge("web"))}>
-                  启动桥接
-                </button>
-              )}
-            </div>
-          </div>
-
+      <div className="wb-page-body">
+        {approvalsAndTasks}
+        <ChannelStatusBar title={connectionEvidenceLabel(matrix?.channels[pageChannel[page]], page === "web" ? webStatusTitle : `${loopbackLabel} ${loopbackRunning ? "桥接已就绪" : "桥接未启动"}`)}
+          dotClass={page === "web" ? webDotClass : loopbackRunning ? "status-ready" : "status-unknown"}
+          running={page === "web" ? webRunning : loopbackRunning} busy={busy}
+          startDisabled={page === "web" ? tailscaleEngine === "embedded" && invalidHostname : invalidLoopbackPort}
+          onStart={() => void run(() => startBridge(channel))} onStop={() => void run(() => stopBridge(channel))}>
+          {(page === "web" ? webRunning && webUrl : loopbackRunning && loopbackUrl) && (
+            <button type="button" className="secondary wb-btn-sm" title={(page === "web" ? webUrl : loopbackUrl) ?? undefined}
+              onClick={() => void copyConnection((page === "web" ? webUrl : loopbackUrl)!, false, channel, `${channel}-mcp-url`)}>
+              {copiedKey === `${channel}-mcp-url` ? "已复制地址" : page === "web" ? "复制 MCP 地址" : "复制扩展连接地址"}
+            </button>
+          )}
+        </ChannelStatusBar>
+        {page === "web" ? <>
           {webRunning &&
             webTunnel?.state === "needs_login" &&
             webTunnel.authUrl && (
@@ -672,56 +595,8 @@ export function GeminiWeb({
             </div>
           )}
 
-          {activityFeed}
-        </div>
-      ) : (
-        <div className="wb-page-body">
-          {approvalsAndTasks}
-          <div className="wb-status-hero">
-            <div className="wb-status-hero-left">
-              <span
-                className={`service-status-dot ${loopbackRunning ? "status-ready" : "status-unknown"}`}
-                aria-hidden="true"
-              />
-              <span className="wb-status-title">
-                {loopbackLabel} {loopbackRunning ? "桥接已就绪" : "桥接未启动"}
-              </span>
-            </div>
-            <div className="inline-actions wb-service-controls">
-              {loopbackRunning ? (
-                <>
-                  {loopbackUrl && (
-                    <button
-                      type="button"
-                      className="secondary wb-btn-sm"
-                      title={loopbackUrl}
-                      onClick={() => void copyConnection(loopbackUrl, false, loopbackChannel, `${loopbackChannel}-mcp-url`)}
-                    >
-                      {copiedKey === `${loopbackChannel}-mcp-url` ? "已复制地址" : "复制扩展连接地址"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="secondary service-stop wb-btn-sm"
-                    disabled={busy}
-                    onClick={() => void run(() => stopBridge(loopbackChannel))}
-                  >
-                    停止桥接
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="primary wb-btn-sm"
-                  disabled={busy || invalidLoopbackPort}
-                  onClick={() => void run(() => startBridge(loopbackChannel))}
-                >
-                  启动桥接
-                </button>
-              )}
-            </div>
-          </div>
 
+        </> : <>
           <div className="wb-context-strip" aria-label="打包项目上下文">
             <div className="wb-context-strip-left">
               <span className="wb-context-strip-title">打包项目上下文</span>
@@ -737,9 +612,14 @@ export function GeminiWeb({
             </button>
           </div>
 
-          {activityFeed}
-        </div>
-      )}
+
+        </>}
+        {matrix?.channels[focusedChannelId]?.last_error && !(webRunning && page === "web" && webTunnel?.state === "error") && (
+          <div className="fault-banner" role="alert"><div><strong>连接异常</strong><p>{matrix.channels[focusedChannelId]?.last_error}</p></div></div>
+        )}
+        {activityFeed}
+      </div>
+      </>}
 
       <WeBridgeModals
         activeModal={activeModal}
@@ -759,17 +639,32 @@ export function GeminiWeb({
         toast={toast}
         setMessage={setMessage}
         run={run}
-        selectFolder={selectFolder}
+        selectFolder={gptFocused ? async (folder) => { await updateChannelConfig("gpt_chat", { workspace_path: folder, follow_global_workspace: false }); setActiveModal(null); } : selectFolder}
         removeFolder={removeFolder}
         saveFolder={saveFolder}
-        setRememberFolders={setRememberFolders}
-        chooseOtherFolder={chooseOtherFolder}
+        setRememberFolders={(enabled) => void run(() => updateSharedSettings({ remember_folders: enabled }))}
+        chooseOtherFolder={gptFocused ? async () => { const folder = await invoke<string | null>("gemini_web_choose_folder"); if (folder) { await updateChannelConfig("gpt_chat", { workspace_path: folder, follow_global_workspace: false }); setActiveModal(null); } } : chooseOtherFolder}
         webRunning={webRunning}
         loopbackRunning={loopbackRunning}
+        webUrl={webUrl}
+        loopbackUrl={loopbackUrl}
         startBridge={startBridge}
+        stopBridge={stopBridge}
+        gptFocused={gptFocused}
+        gptSnapshot={gpt}
+        gptDefaults={matrix?.global_defaults}
+        onUpdateGpt={(patch) => updateChannel("gpt_chat", patch)}
+        onRunGpt={run}
+        onCopyText={copyText}
+        onOpenGptGuide={() => {
+          setActiveModal(null);
+          setGptGuideOpen(true);
+        }}
         currentPerm={currentPerm}
         currentShellEnabled={currentShellEnabled}
+        currentShellAutoApprove={currentShellAutoApprove}
         updateShellEnabled={updateShellEnabled}
+        updateShellAutoApprove={updateShellAutoApprove}
         updateAutoStart={updateAutoStart}
         allowListFiles={allowListFiles}
         wakeOnApproval={wakeOnApproval}
@@ -785,9 +680,9 @@ export function GeminiWeb({
         currentPresets={currentPresets}
         approvedClients={approvedClients}
         staticCreds={staticCreds}
-        changePermission={changePermission}
-        setAllowListFiles={setAllowListFiles}
-        setWakeOnApproval={setWakeOnApproval}
+        changePermission={handleChangePermission}
+        setAllowListFiles={(enabled) => void run(() => updateSharedSettings({ allow_list_files: enabled }))}
+        setWakeOnApproval={(enabled) => void run(() => updateSharedSettings({ wake_on_approval: enabled }))}
         setTailscaleEngine={setTailscaleEngine}
         setTailscaleAuthKey={setTailscaleAuthKey}
         setTailscaleHostname={setTailscaleHostname}
@@ -800,10 +695,11 @@ export function GeminiWeb({
         saveExtensionOrigin={saveExtensionOrigin}
         savePresets={savePresets}
         createStaticClient={createStaticClient}
-        status={status}
-        idleLogs={idleLogs}
-        localIdleLogs={localIdleLogs}
-        deepseekIdleLogs={deepseekIdleLogs}
+        matrix={matrix}
+        status={matrix ? null : initialStatus}
+        idleLogs={[]}
+        localIdleLogs={[]}
+        deepseekIdleLogs={[]}
         statusUnavailable={statusUnavailable}
         surfaceTheme={surfaceTheme}
         onChangeSurfaceTheme={(nextTheme) => {
@@ -815,7 +711,13 @@ export function GeminiWeb({
         onOpenProjectsModal={() => setActiveModal("projects")}
       />
 
-      {!activeModal && toast && (
+      {gptGuideOpen && <GptTunnelWizardDialog snapshot={gpt} busy={busy} notice={toast}
+        run={run}
+        update={(patch) => updateChannel("gpt_chat", patch)}
+        copy={(value) => copyText(value, "gpt")}
+        setMessage={setMessage}
+        close={() => { setGptGuideOpen(false); setMessage(""); }} />}
+      {!activeModal && !gptGuideOpen && toast && (
         <div
           className={`wb-toast ${toast.isError ? "wb-toast-error" : ""}`}
           role={toast.isError ? "alert" : "status"}

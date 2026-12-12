@@ -6,8 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -20,7 +19,7 @@ use crate::credentials::SecretString;
 pub(crate) const NODE_STATE_DIRECTORY: &str = "tsnet-state";
 const SIDECAR: &str = "runtime/tailscale-funnel/tsnet-funnel.exe";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-const OBSERVE_INTERVAL: Duration = Duration::from_millis(50);
+const OBSERVE_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_EVENT_LINE: u64 = 8192;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Default)]
@@ -72,6 +71,7 @@ pub(crate) struct TunnelSnapshot {
 }
 
 impl TunnelSnapshot {
+    #[cfg(test)]
     pub(super) fn local() -> Self {
         Self::new(TunnelMode::Local, "local", "仅本机回环监听，不暴露公网地址")
     }
@@ -97,13 +97,29 @@ type Notify = dyn Fn(&str) + Send + Sync;
 
 struct SharedTunnel {
     snapshot: Mutex<TunnelSnapshot>,
-    stop: AtomicBool,
+    stop: Mutex<bool>,
+    stopped: Condvar,
+    embedded_wake: Mutex<Option<mpsc::SyncSender<EmbeddedEvent>>>,
     notify: Arc<Notify>,
 }
 
 impl SharedTunnel {
     fn stopping(&self) -> bool {
-        self.stop.load(Ordering::Acquire)
+        self.stop.lock().map(|guard| *guard).unwrap_or(true)
+    }
+
+    fn request_stop(&self) {
+        if let Ok(mut guard) = self.stop.lock() { *guard = true; }
+        self.stopped.notify_all();
+        if let Ok(wake) = self.embedded_wake.lock() {
+            if let Some(sender) = wake.as_ref() { let _ = sender.try_send(EmbeddedEvent::Stop); }
+        }
+    }
+
+    fn wait_or_stop(&self, duration: Duration) -> bool {
+        let Ok(guard) = self.stop.lock() else { return true; };
+        self.stopped.wait_timeout_while(guard, duration, |stopped| !*stopped)
+            .map(|(guard, _)| *guard).unwrap_or(true)
     }
 
     fn update(&self, snapshot: TunnelSnapshot) {
@@ -152,7 +168,7 @@ impl TunnelHandle {
     }
 
     pub(crate) fn stop_now(&self) {
-        self.shared.stop.store(true, Ordering::Release);
+        self.shared.request_stop();
         if let Ok(mut worker) = self.worker.lock()
             && let Some(worker) = worker.take()
         {
@@ -167,7 +183,9 @@ impl TunnelHandle {
         Arc::new(Self {
             shared: Arc::new(SharedTunnel {
                 snapshot: Mutex::new(snapshot),
-                stop: AtomicBool::new(false),
+                stop: Mutex::new(false),
+                stopped: Condvar::new(),
+                embedded_wake: Mutex::new(None),
                 notify: Arc::new(|_| {}),
             }),
             worker: Mutex::new(None),
@@ -181,7 +199,9 @@ impl TunnelHandle {
                 "starting",
                 "正在配置 Tailscale Funnel…",
             )),
-            stop: AtomicBool::new(false),
+            stop: Mutex::new(false),
+                stopped: Condvar::new(),
+                embedded_wake: Mutex::new(None),
             notify,
         });
         let state = Arc::clone(&shared);
@@ -304,30 +324,7 @@ impl SidecarEvent {
 }
 
 fn sidecar_path() -> Option<PathBuf> {
-    let executable = std::env::current_exe().ok()?;
-    let executable_dir = executable.parent()?;
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let installed = executable_dir.join(SIDECAR);
-    if installed.is_file() {
-        return Some(installed);
-    }
-
-    // Cargo builds in the checkout may use the staged runtime in either profile.
-    // An installed release stays confined to the resources beside its executable.
-    if !cfg!(debug_assertions) && !is_checkout_build(executable_dir, manifest_dir) {
-        return None;
-    }
-    let development = manifest_dir.join("..").join(SIDECAR);
-    development.is_file().then_some(development)
-}
-
-fn is_checkout_build(executable_dir: &Path, manifest_dir: &Path) -> bool {
-    let Ok(cargo_target) = manifest_dir.join("target").canonicalize() else {
-        return false;
-    };
-    executable_dir
-        .canonicalize()
-        .is_ok_and(|directory| directory.starts_with(cargo_target))
+    super::runtime_paths::resolve_sidecar(SIDECAR)
 }
 
 pub(crate) fn validate_state_directory(path: &Path) -> Result<bool, String> {
@@ -344,6 +341,12 @@ pub(crate) fn validate_state_directory(path: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!("无法检查 Tailscale 状态目录：{error}")),
     }
+}
+
+enum EmbeddedEvent {
+    Status(Result<SidecarEvent, serde_json::Error>),
+    Closed,
+    Stop,
 }
 
 fn run_embedded(
@@ -390,6 +393,7 @@ fn run_embedded(
     drop(auth_key);
     let stdout = child.stdout.take().expect("piped sidecar stdout");
     let (send, receive) = mpsc::sync_channel(8);
+    if let Ok(mut wake) = state.embedded_wake.lock() { *wake = Some(send.clone()); }
     let reader = thread::spawn(move || {
         let mut input = BufReader::new(stdout);
         loop {
@@ -401,7 +405,7 @@ fn run_embedded(
                 Ok(0) => break,
                 Ok(_) if wire.ends_with(b"\n") => {
                     if send
-                        .send(serde_json::from_slice::<SidecarEvent>(&wire))
+                        .send(EmbeddedEvent::Status(serde_json::from_slice::<SidecarEvent>(&wire)))
                         .is_err()
                     {
                         break;
@@ -410,24 +414,24 @@ fn run_embedded(
                 _ => break,
             }
         }
+        let _ = send.send(EmbeddedEvent::Closed);
     });
 
     let outcome = loop {
         if state.stopping() {
             break Ok(());
         }
-        match receive.recv_timeout(OBSERVE_INTERVAL) {
-            Ok(Ok(event)) => match event.snapshot() {
+        match receive.recv() {
+            Ok(EmbeddedEvent::Status(Ok(event))) => match event.snapshot() {
                 Ok(snapshot) => state.update(snapshot),
                 Err(message) => break Err(message),
             },
-            Ok(Err(_)) => break Err("内置 Tailscale 返回了无法识别的状态".into()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                break Err("内置 Tailscale 辅助程序已退出".into());
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(EmbeddedEvent::Status(Err(_))) => break Err("内置 Tailscale 返回了无法识别的状态".into()),
+            Ok(EmbeddedEvent::Stop) => break Ok(()),
+            Ok(EmbeddedEvent::Closed) | Err(_) => break Err("内置 Tailscale 辅助程序已退出".into()),
         }
     };
+    if let Ok(mut wake) = state.embedded_wake.lock() { wake.take(); }
     drop(receive);
     shutdown_child(child, job);
     let _ = reader.join();
@@ -484,12 +488,7 @@ fn run_system(state: &SharedTunnel, port: u16) {
             return;
         }
     }
-    let mut next_check = Instant::now();
     while !state.stopping() {
-        if Instant::now() < next_check {
-            thread::sleep(OBSERVE_INTERVAL);
-            continue;
-        }
         let base = cli(&["status", "--json"], &|| state.stopping())
             .ok()
             .filter(|output| output.success())
@@ -512,7 +511,7 @@ fn run_system(state: &SharedTunnel, port: u16) {
             ),
         };
         state.update(snapshot);
-        next_check = Instant::now() + Duration::from_secs(3);
+        if state.wait_or_stop(Duration::from_secs(3)) { break; }
     }
     let _ = cli(&["funnel", "--bg", &target, "off"], &|| false);
 }
@@ -520,6 +519,25 @@ fn run_system(state: &SharedTunnel, port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_wakes_system_wait_and_embedded_event_receiver() {
+        let handle = TunnelHandle::ready_for_test("https://webridge.example.ts.net");
+        let shared = Arc::clone(&handle.shared);
+        let (sender, receiver) = mpsc::sync_channel(8);
+        *shared.embedded_wake.lock().unwrap() = Some(sender);
+        let (waiting, started) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            waiting.send(()).unwrap();
+            shared.wait_or_stop(Duration::from_secs(30))
+        });
+        started.recv().unwrap();
+        let now = Instant::now();
+        handle.stop_now();
+        assert!(worker.join().unwrap());
+        assert!(matches!(receiver.recv_timeout(Duration::from_millis(100)), Ok(EmbeddedEvent::Stop)));
+        assert!(now.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn validates_embedded_node_values_and_status_events() {

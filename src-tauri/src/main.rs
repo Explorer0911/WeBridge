@@ -1,17 +1,14 @@
 ﻿#![cfg_attr(windows, windows_subsystem = "windows")]
 
-use webridge_lib::app::{
-    DesktopLifecycle, SingleInstanceAcquire, SingleInstanceGuard, StartupMode,
-    configure_desktop_startup,
-};
+use webridge_lib::app::{AutostartManager, SingleInstanceAcquire, SingleInstanceGuard, StartupMode, UpdateChecker};
 use webridge_lib::domain::UpdateCheckTrigger;
-use webridge_lib::privilege::PrivilegeController;
+use webridge_lib::settings::SettingsStore;
 use webridge_lib::tray::{
     MAIN_WINDOW_LABEL, ensure_main_window, install_tray, sync_main_webview_to_client,
 };
 #[cfg(debug_assertions)]
 use webridge_lib::{
-    FixedWindowE2eMetricsSink, settings::SettingsStore,
+    FixedWindowE2eMetricsSink,
     tray::{MAIN_WINDOW_MIN_SIZE, MAIN_WINDOW_SIZE},
 };
 #[cfg(debug_assertions)]
@@ -32,7 +29,7 @@ fn main() {
     }
 
     let startup_mode = StartupMode::from_args(std::env::args_os());
-    let single_instance = match SingleInstanceGuard::acquire()
+    let single_instance = match SingleInstanceGuard::acquire(startup_mode.creates_main_window_at_startup())
         .expect("WeBridge single-instance initialization failed")
     {
         SingleInstanceAcquire::Primary(primary) => primary,
@@ -40,11 +37,15 @@ fn main() {
     };
     let app = webridge_lib::build_app()
         .setup(move |app| {
-            let lifecycle = DesktopLifecycle::new(PrivilegeController::new());
             let app_data_dir = app.path().app_data_dir()?;
-            let _startup = configure_desktop_startup(&app_data_dir, startup_mode, &lifecycle)?;
-            let _ = lifecycle.start_update_check(UpdateCheckTrigger::Startup);
-            app.manage(lifecycle);
+            std::fs::create_dir_all(&app_data_dir)?;
+            let settings = SettingsStore::new(app_data_dir.join("settings.json"))
+                .load().map_err(|error| std::io::Error::other(format!("WeBridge settings: {error:?}")))?;
+            AutostartManager::for_current_executable()?.set_enabled(settings.settings.auto_start_services)?;
+            app.manage(CloseWindowPolicy(settings.settings.close_window_continue_running));
+            let updater = UpdateChecker::production(Default::default());
+            let _ = updater.start(UpdateCheckTrigger::Startup);
+            app.manage(updater);
             install_tray(app.handle())?;
             let wake_app = app.handle().clone();
             single_instance.start_wake_listener(move || {
@@ -63,6 +64,8 @@ fn main() {
     app.run(keep_background_process_alive);
 }
 
+struct CloseWindowPolicy(bool);
+
 fn keep_background_process_alive(_app: &tauri::AppHandle, event: RunEvent) {
     if let RunEvent::ExitRequested {
         code: None, api, ..
@@ -79,20 +82,11 @@ fn handle_main_window_event(window: &tauri::Window<tauri::Wry>, event: &WindowEv
     match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let Some(lifecycle) = window.app_handle().try_state::<DesktopLifecycle>() else {
-                let _ = window.destroy();
-                return;
-            };
-            if lifecycle.close_window_continue_running() {
+            if window.app_handle().try_state::<CloseWindowPolicy>().is_none_or(|policy| policy.0) {
                 let _ = window.destroy();
                 return;
             }
-            webridge_lib::shutdown_web_bridge(window.app_handle());
-            let backend = lifecycle.backend_handle();
-            let app = window.app_handle().clone();
-            if backend.spawn_shutdown_then(move |_| app.exit(0)).is_err() {
-                window.app_handle().exit(1);
-            }
+            webridge_lib::exit_webridge(window.app_handle());
         }
         WindowEvent::Resized(client_size) => {
             let _ = sync_main_webview_to_client(window.app_handle(), *client_size);
@@ -286,25 +280,6 @@ fn fixed_window_e2e_view() -> Option<FixedWindowE2eView> {
 fn run_fixed_window_e2e(view: FixedWindowE2eView) {
     let app = webridge_lib::build_app()
         .setup(move |app| {
-            let lifecycle = DesktopLifecycle::new(PrivilegeController::new());
-            if !matches!(view, FixedWindowE2eView::Bridge) {
-                let app_data = app.path().app_data_dir()?;
-                let store = SettingsStore::new(app_data.join("settings.json"));
-                let mut data = store.load().map_err(|error| {
-                    std::io::Error::other(format!("fixed-window E2E settings load: {error:?}"))
-                })?;
-                data.settings.onboarding_complete = matches!(view, FixedWindowE2eView::Dashboard);
-                store.save(&data).map_err(|error| {
-                    std::io::Error::other(format!("fixed-window E2E settings save: {error:?}"))
-                })?;
-                lifecycle.publish_settings_snapshot(
-                    webridge_lib::control_plane::snapshot::SettingsProjection::from_app_data(
-                        &data, false, None,
-                    ),
-                    None,
-                );
-            }
-            app.manage(lifecycle);
             let (metrics_tx, metrics_rx) = mpsc::channel::<String>();
             app.manage(FixedWindowE2eMetricsSink::new(metrics_tx));
             let window = ensure_main_window(app.handle())?;

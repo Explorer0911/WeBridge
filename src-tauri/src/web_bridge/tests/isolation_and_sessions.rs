@@ -1,3 +1,4 @@
+use crate::web_bridge::{DEEPSEEK_SESSION_STORE, GPT_SESSION_STORE};
 use super::*;
 
 #[test]
@@ -52,7 +53,7 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
     let web = start(
         &web_root,
         Endpoint::Web {
-            auth,
+            auth: Box::new(auth),
             tunnel: TunnelHandle::ready_for_test("https://demo.trycloudflare.com"),
         },
         WEB_SESSION_STORE,
@@ -64,12 +65,27 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
         &local_root,
         Endpoint::Local {
             access: loopback::Access::for_test(local_token, origin),
+            tunnel: None,
         },
         LOCAL_SESSION_STORE,
         PermissionLevel::AutoRead,
     );
-    let mut channels = Channels { web, local, deepseek: ChannelState::default() };
-    let (web, local) = (&mut channels.web, &channels.local);
+    let (_gpt_temp, gpt_root) = temp_workspace();
+    let (_deepseek_temp, deepseek_root) = temp_workspace();
+    fs::write(gpt_root.join("gpt.txt"), "GPT workspace").unwrap();
+    let gpt_token = "gpt-test-token";
+    let gpt = start(&gpt_root, Endpoint::Local { access: loopback::Access::for_gpt_test(gpt_token), tunnel: None }, GPT_SESSION_STORE, PermissionLevel::ReadOnly);
+    let deepseek_token = "deepseek-test-token";
+    let deepseek = start(&deepseek_root, Endpoint::Local { access: loopback::Access::for_deepseek_test(deepseek_token), tunnel: None }, DEEPSEEK_SESSION_STORE, PermissionLevel::Approval);
+    let gpt_port = gpt.require_active().unwrap().port;
+    let deepseek_port = deepseek.require_active().unwrap().port;
+    let mut channels = Channels::default();
+    *channels.get_mut(BridgeChannel::GptChat) = gpt;
+    *channels.get_mut(BridgeChannel::DeepSeek) = deepseek;
+    *channels.get_mut(BridgeChannel::Web) = web;
+    *channels.get_mut(BridgeChannel::Local) = local;
+    let web = channels.get(BridgeChannel::Web);
+    let local = channels.get(BridgeChannel::Local);
     let web_port = web.require_active().unwrap().port;
     let local_port = local.require_active().unwrap().port;
     let post = |port, token: &str, session: Option<&str>, method, params| {
@@ -87,9 +103,10 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
             .map(|id| format!("Mcp-Session-Id: {id}\r\n"))
             .unwrap_or_default();
         let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
+        let path = if port == deepseek_port { "/deepseek/mcp" } else { "/mcp" };
         write!(
             stream,
-            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n{session_header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n{session_header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len(),
         ).unwrap();
         let mut wire = String::new();
@@ -111,8 +128,57 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
             .unwrap()
             .to_owned()
     };
+    // E4: listener/tunnel readiness is not evidence of any remote client.
+    let saved_initial=SavedWebBridgeConfig::default();
+    for id in BridgeChannel::ALL {
+        let state=json!(crate::web_bridge::matrix::snapshot_channel(&saved_initial,&channels,id,(false,None)).unwrap());
+        assert_eq!(state["diagnostics"]["listener"],"listening");
+        assert_eq!(state["diagnostics"]["client"],"not_observed");
+        assert_eq!(state["diagnostics"]["session"],"none");
+        assert_eq!(state["diagnostics"]["tool"],"not_observed");
+    }
     let web_session = initialize(web_port, &web_token);
     let local_session = initialize(local_port, local_token);
+    let gpt_session = initialize(gpt_port, gpt_token);
+    let deepseek_session = initialize(deepseek_port, deepseek_token);
+    assert!(post(gpt_port, local_token, None, "initialize", json!({})).0.starts_with("HTTP/1.1 401"));
+    assert!(post(gpt_port, gpt_token, Some(&deepseek_session), "tools/list", json!({})).0.starts_with("HTTP/1.1 404"));
+    let list = post(gpt_port, gpt_token, Some(&gpt_session), "tools/list", json!({})).1;
+    assert!(list.contains("read_files") && !list.contains("edit_file") && !list.contains("run_powershell"));
+    assert!(list.contains("workspace_context") && list.contains("\"name\":\"filesystem\""));
+    let local_list = post(local_port, local_token, Some(&local_session), "tools/list", json!({})).1;
+    assert!(!local_list.contains("workspace_context") && !local_list.contains("\"name\":\"filesystem\""));
+    let context = post(gpt_port, gpt_token, Some(&gpt_session), "tools/call",
+        json!({"name":"workspace_context","arguments":{"detail":"compact"}}));
+    assert!(context.0.starts_with("HTTP/1.1 200") && context.1.contains("\"isError\":false"), "{context:?}");
+    let directory = post(gpt_port, gpt_token, Some(&gpt_session), "tools/call",
+        json!({"name":"filesystem","arguments":{"action":"list","path":".","max_entries":1}}));
+    assert!(directory.1.contains("gpt.txt") && !directory.1.contains("web.txt"), "{directory:?}");
+    for args in [json!({"action":"list","path":"../"}), json!({"action":"delete","path":"gpt.txt"})] {
+        let rejected = post(gpt_port, gpt_token, Some(&gpt_session), "tools/call", json!({"name":"filesystem","arguments":args}));
+        assert!(rejected.1.contains("\"isError\":true"), "{rejected:?}");
+    }
+    let gpt_evidence = || gateway_activity(channels.get(BridgeChannel::GptChat).active()).unwrap().connection_evidence;
+    assert_eq!(gpt_evidence().consecutive_tool_errors,2);
+    assert_eq!(gpt_evidence().tool_errors,2);
+    let expired = post(gpt_port, gpt_token, Some("expired-test-session"), "tools/call",
+        json!({"name":"workspace_context","arguments":{}}));
+    assert!(expired.0.starts_with("HTTP/1.1 404"));
+    assert_eq!(gpt_evidence().last_rejection,Some("session_not_found"));
+    assert_eq!(gpt_evidence().rejected_requests,3);
+    assert_eq!(gpt_evidence().consecutive_rejections,1);
+    let recovered_session = initialize(gpt_port, gpt_token);
+    let recovered = post(gpt_port, gpt_token, Some(&recovered_session), "tools/call",
+        json!({"name":"filesystem","arguments":{"action":"list","path":"."}}));
+    assert!(recovered.1.contains("gpt.txt"));
+    assert_eq!(gpt_evidence().consecutive_rejections,0);
+    assert_eq!(gpt_evidence().consecutive_tool_errors,0);
+    assert_eq!(gpt_evidence().tool_errors,2);
+    let read = post(gpt_port, gpt_token, Some(&gpt_session), "tools/call", json!({"name":"read_files","arguments":{"paths":["gpt.txt"]}}));
+    assert!(read.1.contains("GPT workspace"), "{read:?}");
+    let write = post(gpt_port, gpt_token, Some(&gpt_session), "tools/call", json!({"name":"write_file","arguments":{"path":"gpt.txt","content":"changed"}}));
+    assert!(!write.1.contains("\"isError\":false"), "{write:?}");
+    assert_eq!(fs::read_to_string(gpt_root.join("gpt.txt")).unwrap(), "GPT workspace");
     assert!(
         post(
             web_port,
@@ -207,7 +273,7 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
         args: vec!["-c".into(), "import time; time.sleep(30)".into()],
         description: String::new(),
     };
-    for slot in [&*web, local] {
+    for slot in [web, local] {
         slot.require_active()
             .unwrap()
             .gateway
@@ -224,8 +290,7 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
     };
     let task_args = json!({"name":"long-test","request_key":"channel-task"});
     let web_task = start_task(web_call("start_preset_task", task_args.clone()));
-    let local_task = start_task(local_call("start_preset_task", task_args));
-    assert_ne!(web_task, local_task);
+
     web.require_active()
         .unwrap()
         .gateway
@@ -237,6 +302,10 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
         .lock()
         .unwrap()
         .set_permission(PermissionLevel::Approval);
+    // E5 invalidates pre-downgrade execution. Start the local workload
+    // under its final policy to isolate the effects of the other channel.
+    let local_task = start_task(local_call("start_preset_task", task_args));
+    assert_ne!(web_task, local_task);
     web_call("request_file_read", json!({"path":"web.txt"}));
     local_call("request_file_read", json!({"path":"studio.txt"}));
     let web_activity = gateway_activity(web.active()).unwrap();
@@ -246,6 +315,43 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
     assert_eq!(web_activity.pending[0].path, "web.txt");
     assert_eq!(local_activity.pending[0].path, "studio.txt");
     assert_eq!(web_activity.recent_changes[0].path, "web.txt");
+    // The production matrix projection reads the same isolated runtime slots.
+    let saved = SavedWebBridgeConfig::default();
+    let snapshot = |id| json!(crate::web_bridge::matrix::snapshot_channel(&saved, &channels, id, (false, None)).unwrap());
+    let w = snapshot(BridgeChannel::Web);
+    let l = snapshot(BridgeChannel::Local);
+    let d = snapshot(BridgeChannel::DeepSeek);
+    let g = snapshot(BridgeChannel::GptChat);
+    assert_eq!(w["status"], "ready");
+    assert_eq!(w["web_connection"]["tunnel"]["publicBaseUrl"], "https://demo.trycloudflare.com");
+    assert_eq!(l["status"], "ready");
+    assert_eq!(d["status"], "ready");
+    assert_eq!(g["running"], true);
+    for state in [&w,&l,&d,&g] {
+        assert_eq!(state["diagnostics"]["client"],"session_observed");
+        assert_eq!(state["diagnostics"]["session"],"observed");
+        assert!(state["diagnostics"]["observations"]["last_authenticated_ms"].is_u64());
+        assert!(state["diagnostics"]["observations"]["last_session_ms"].is_u64());
+    }
+    assert_eq!(d["diagnostics"]["tool"],"not_observed");
+    assert_eq!(d["diagnostics"]["observations"]["tool_successes"],0);
+    assert_eq!(d["diagnostics"]["observations"]["rejected_requests"],0);
+    assert_eq!(g["diagnostics"]["observations"]["tool_errors"],3);
+    assert_eq!(g["diagnostics"]["observations"]["last_rejection"],"session_not_found");
+    assert!(g["diagnostics"]["observations"]["last_catalog_ms"].is_u64());
+    assert!(!g["diagnostics"].to_string().contains(gpt_token));
+    assert!(!g["diagnostics"].to_string().contains(&gpt_session));
+    assert_eq!(l["loopback_guide"]["receivedRequest"], true);
+    assert_eq!(d["loopback_guide"]["receivedRequest"], true);
+    assert!(w["loopback_guide"].is_null() && g["loopback_guide"].is_null());
+    assert_eq!(w["pending"][0]["path"], "web.txt");
+    assert_eq!(l["pending"][0]["path"], "studio.txt");
+    assert_eq!(w["pending"][0]["channel_id"], "gemini_web");
+    assert_eq!(l["pending"][0]["channel_id"], "google_studio");
+    assert!(w["pending"][0].get("expiresAtMs").is_some());
+    assert!(w["recent_changes"][0].get("afterSha256").is_some());
+    assert!(w["logs"].as_array().unwrap().iter().any(|log| log.get("tsMs").is_some()));
+    assert!(l["web_connection"].is_null() && d["web_connection"].is_null() && g["web_connection"].is_null());
     assert_eq!(local_activity.recent_changes[0].path, "studio.txt");
     {
         let mut web_gateway = web.require_active().unwrap().gateway.lock().unwrap();
@@ -261,7 +367,7 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
         );
     }
     for (slot, own, other) in [
-        (&*web, "web.txt", "studio.txt"),
+        (web, "web.txt", "studio.txt"),
         (local, "studio.txt", "web.txt"),
     ] {
         let logs = slot.log_snapshot().unwrap();
@@ -270,6 +376,7 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
     }
 
     let next_folder = next_root.to_str().unwrap();
+    let web = channels.get_mut(BridgeChannel::Web);
     web.running
         .as_mut()
         .unwrap()
@@ -282,7 +389,11 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
             && switched.preset_tasks.is_empty()
     );
     channels.stop(Some(BridgeChannel::Web));
-    assert!(channels.web.active().is_none());
+    assert!(channels.get(BridgeChannel::Web).active().is_none());
+    assert!(post(gpt_port, gpt_token, Some(&gpt_session), "tools/list", json!({})).0.starts_with("HTTP/1.1 200"));
+    assert!(post(deepseek_port, deepseek_token, Some(&deepseek_session), "tools/list", json!({})).0.starts_with("HTTP/1.1 200"));
+    channels.stop(Some(BridgeChannel::GptChat));
+    assert!(channels.get(BridgeChannel::GptChat).active().is_none());
     assert!(
         post(
             local_port,
@@ -294,7 +405,7 @@ fn listeners_isolate_workspace_permissions_approvals_undo_sessions_and_logs() {
         .0
         .starts_with("HTTP/1.1 200")
     );
-    let local_runtime = channels.local.require_active().unwrap();
+    let local_runtime = channels.get(BridgeChannel::Local).require_active().unwrap();
     let unchanged = gateway_activity(Some(local_runtime)).unwrap();
     assert_eq!(unchanged.pending[0].id, local_activity.pending[0].id);
     assert_eq!(
@@ -744,24 +855,182 @@ fn hot_workspace_switch_swaps_fs_clears_old_tickets_and_changes_keeps_sessions()
 
 #[test]
 fn embedded_tailscale_preferences_persist_without_auth_key() {
-    let config: StartConfig = serde_json::from_value(json!({
-        "folder": r"D:\work\demo",
-        "tailscaleEngine": "embedded",
-        "tailscaleHostname": "my-bridge",
-        "tailscaleAuthKey": "one-use-test-key"
+    use crate::web_bridge::matrix::{ChannelStartOptions, apply_start_options};
+    let options: ChannelStartOptions = serde_json::from_value(json!({
+        "tailscale_engine": "embedded",
+        "tailscale_hostname": "my-bridge",
+        "tailscale_auth_key": "one-use-test-key"
     })).unwrap();
-    assert_eq!(config.tailscale_auth_key.as_deref(), Some("one-use-test-key"));
+    assert_eq!(options.tailscale_auth_key.as_deref(), Some("one-use-test-key"));
     let mut saved = SavedWebBridgeConfig::default();
-    config.apply_shared_settings(&mut saved);
-    saved.tailscale_engine = config.tailscale_engine;
-    saved.tailscale_hostname = config.tailscale_hostname.clone();
+    apply_start_options(&mut saved, BridgeChannel::Web, &options).unwrap();
     let wire = serde_json::to_string(&saved).unwrap();
-    assert!(!wire.contains("tailscaleAuthKey"));
+    assert!(!wire.contains("tailscale_auth_key"));
     assert!(!wire.contains("one-use-test-key"));
     let saved = serde_json::from_str::<SavedWebBridgeConfig>(&wire).unwrap();
-    let restored = StartConfig::from_saved(&saved);
-    assert_eq!(restored.tailscale_engine, TailscaleEngine::Embedded);
-    assert_eq!(restored.tailscale_hostname, "my-bridge");
-    assert!(restored.tailscale_auth_key.is_none());
+    assert_eq!(saved.tailscale_engine, TailscaleEngine::Embedded);
+    assert_eq!(saved.tailscale_hostname, "my-bridge");
+    assert!(ChannelStartOptions::default().tailscale_auth_key.is_none());
 }
 
+
+
+#[test]
+fn stopping_listener_interrupts_incomplete_http_and_releases_port() {
+    use std::io::Write;
+    use std::time::Instant;
+
+    let (_temp, root) = temp_workspace();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let gateway = Gateway::new(FilesystemService::active_workspace(&root).unwrap(), PermissionLevel::AutoRead, true);
+    let slot = ChannelState::default();
+    let mut running = start_listener(
+        listener, port, root.to_string_lossy().into_owned(), gateway,
+        Endpoint::Local { access: loopback::Access::for_test("local-test-token", ""), tunnel: None },
+        Arc::clone(&slot.logs), Arc::new(|_| {}),
+    ).unwrap();
+    running.activate();
+    let mut connections = Vec::new();
+    for _ in 0..4 {
+        let mut client = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        client.write_all(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\n").unwrap();
+        connections.push(client);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let mut channels = Channels::default();
+    channels.get_mut(BridgeChannel::Local).running = Some(running);
+    let logs = Arc::clone(&channels.get(BridgeChannel::Local).logs);
+    let retired = channels.detach(Some(BridgeChannel::Local));
+    assert!(channels.get(BridgeChannel::Local).active().is_none());
+    assert!(retired[0].stop.load(Ordering::Acquire));
+    let started = Instant::now();
+    drop(retired);
+    let elapsed = started.elapsed();
+    eprintln!("incomplete HTTP shutdown: {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(1), "shutdown took {elapsed:?}");
+    assert!(!logs.lock().unwrap().iter().any(|entry| entry.message.contains("仍在等待系统调用")), "connection drain budget was exhausted");
+    for mut client in connections {
+        let mut byte = [0u8; 1];
+        let result = std::io::Read::read(&mut client, &mut byte);
+        assert!(matches!(result, Ok(0)) || result.as_ref().is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::BrokenPipe)), "{result:?}");
+    }
+    assert!(std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+}
+
+
+#[cfg(windows)]
+#[test]
+fn e3_http_reconnect_and_channel_restart_recovers_durable_task() {
+    let (_temp, root) = temp_workspace();
+    let (_journal_temp, journal) = temp_workspace();
+    let token = "e3-local-fixture-token";
+    let origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+    let python = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("runtime/python/python.exe");
+    let preset=PresetCommand{name:"e3-http".into(),command:python.to_string_lossy().into_owned(),
+        args:vec!["-B".into(),"-c".into(),
+        "import pathlib,sys,time; p=pathlib.Path('runs.txt'); p.open('a').write('run\\n'); sys.stdout.buffer.write(b'X'*700000); sys.stdout.flush(); time.sleep(2); print('END',flush=True)".into()],
+        description:String::new()};
+    let start=|| {
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let mut gateway=Gateway::with_session_store(FilesystemService::active_workspace(&root).unwrap(),
+            PermissionLevel::DirectReadWrite,true,Some(journal.join("sessions.json")));
+        gateway.set_workspace_root(root.clone());
+        gateway.configure_task_archive(journal.join("tasks"),"e3-test-auth".into());
+        gateway.set_presets(vec![preset.clone()]);
+        let mut running=start_listener(listener,port,root.to_string_lossy().into_owned(),gateway,
+            Endpoint::Local{access:loopback::Access::for_test(token,origin),tunnel:None},
+            Arc::new(Mutex::new(VecDeque::new())),Arc::new(|_|{})).unwrap();
+        running.activate();
+        running
+    };
+    let post=|port:u16,secret:&str,session:Option<&str>,method:&str,params:Value| {
+        let mut stream=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let session_header=session.map(|id|format!("Mcp-Session-Id: {id}\r\n")).unwrap_or_default();
+        let body=json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
+        write!(stream,"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {secret}\r\n{session_header}Origin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let mut wire=String::new();stream.read_to_string(&mut wire).unwrap();
+        let (head,body)=wire.split_once("\r\n\r\n").unwrap();(head.to_owned(),body.to_owned())
+    };
+    let initialize=|port| {
+        let (head,_)=post(port,token,None,"initialize",json!({"protocolVersion":"2025-11-25"}));
+        assert!(head.starts_with("HTTP/1.1 200"),"{head}");
+        head.lines().find_map(|l|l.strip_prefix("Mcp-Session-Id: ")).unwrap().to_owned()
+    };
+    let call=|port,session:&str,name:&str,args:Value| {
+        let (head,body)=post(port,token,Some(session),"tools/call",json!({"name":name,"arguments":args}));
+        assert!(head.starts_with("HTTP/1.1 200"),"{head}");
+        let value:Value=serde_json::from_str(&body).unwrap();
+        assert_eq!(value["result"]["isError"],false,"{value}");
+        serde_json::from_str::<Value>(value["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let runtime=start();
+    let first=initialize(runtime.port);
+    let args=json!({"name":"e3-http","request_key":"reconnect-once","timeout_seconds":7200});
+    let task=call(runtime.port,&first,"start_preset_task",args.clone());
+    let id=task["task_id"].as_str().unwrap().to_owned();
+    // All request sockets close; explicitly use a fresh authenticated session
+    // rather than depending on the old session's transport identity.
+    let second=initialize(runtime.port);
+    assert_ne!(first,second);
+    let retry=call(runtime.port,&second,"start_preset_task",args.clone());
+    assert_eq!(retry["task_id"],id);
+    let deadline=std::time::Instant::now()+Duration::from_secs(12);
+    let mut saw_live=false;
+    loop {
+        let state=call(runtime.port,&second,"get_preset_task",json!({"task_id":id}));
+        if state["stdout"]["total_bytes"].as_u64().unwrap()>=700000 && !state["terminal"].as_bool().unwrap() {
+            let page=call(runtime.port,&second,"read_preset_output",json!({"task_id":id,"stream":"stdout","offset":0,"limit_bytes":32}));
+            assert_eq!(page["output"],"X".repeat(32));
+            assert_eq!(page["lost_bytes"],0);
+            saw_live=true;
+        }
+        if state["terminal"]==true {assert_eq!(state["state"],"succeeded","{state}");break;}
+        assert!(std::time::Instant::now()<deadline,"task did not finish");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(saw_live,"did not observe live archived output");
+    drop(runtime);
+    let runtime=start();
+    let third=initialize(runtime.port);
+    let retry=call(runtime.port,&third,"start_preset_task",args);
+    assert_eq!(retry["task_id"],id);
+    assert_eq!(retry["state"],"succeeded");
+    let page=call(runtime.port,&third,"read_preset_output",json!({"task_id":id,"stream":"stdout","offset":700000}));
+    assert_eq!(page["output"].as_str().unwrap().trim(),"END");
+    assert_eq!(page["lost_bytes"],0);
+    assert_eq!(page["eof"],true);
+    assert_eq!(fs::read_to_string(root.join("runs.txt")).unwrap().lines().collect::<Vec<_>>(),vec!["run"]);
+    assert!(post(runtime.port,"bad-token",Some(&third),"tools/call",json!({"name":"list_preset_tasks","arguments":{}})).0.starts_with("HTTP/1.1 401"));
+    let stop_args=json!({"name":"e3-http","request_key":"stop-once","timeout_seconds":7200});
+    let stopped_task=call(runtime.port,&third,"start_preset_task",stop_args.clone());
+    let stopped_id=stopped_task["task_id"].as_str().unwrap().to_owned();
+    let deadline=std::time::Instant::now()+Duration::from_secs(8);
+    loop {
+        let state=call(runtime.port,&third,"get_preset_task",json!({"task_id":stopped_id}));
+        if state["state"]=="running" && state["stdout"]["total_bytes"].as_u64().unwrap()>=700000 {break;}
+        assert!(std::time::Instant::now()<deadline,"second execution did not enter running state");
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(runtime);
+    let runtime=start();
+    let fourth=initialize(runtime.port);
+    let deadline=std::time::Instant::now()+Duration::from_secs(8);
+    loop {
+        let list=call(runtime.port,&fourth,"list_preset_tasks",json!({}));
+        if let Some(task)=list["tasks"].as_array().unwrap().iter().find(|t|t["task_id"]==stopped_id) {
+            assert_eq!(task["state"],"cancelled","{task}");
+            break;
+        }
+        assert!(std::time::Instant::now()<deadline,"cancelled task not recovered: {list}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let retry=call(runtime.port,&fourth,"start_preset_task",stop_args);
+    assert_eq!(retry["task_id"],stopped_id);
+    assert_eq!(retry["state"],"cancelled");
+    assert_eq!(fs::read_to_string(root.join("runs.txt")).unwrap().lines().collect::<Vec<_>>(),vec!["run","run"]);
+    drop(runtime);
+}

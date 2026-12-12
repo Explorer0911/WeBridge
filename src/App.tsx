@@ -1,5 +1,4 @@
-import { Component, type ReactNode, useEffect } from "react";
-import { bridge } from "./bridge";
+import { Component, type ReactNode } from "react";
 import { GeminiWeb } from "./components/WeBridge";
 import { WindowChrome } from "./components/WindowChrome";
 import "./styles.css";
@@ -39,13 +38,6 @@ class ErrorBoundary extends Component<
 }
 
 export function App() {
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      void bridge.uiReady().catch(() => undefined);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, []);
-
   return (
     <WindowChrome>
       <ErrorBoundary>

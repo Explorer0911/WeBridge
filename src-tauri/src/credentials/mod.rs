@@ -7,6 +7,8 @@ use std::ptr;
 
 #[cfg(windows)]
 pub use windows::WindowsCredentialStore;
+#[cfg(all(windows, feature = "runtime-bench"))]
+pub(crate) use windows::begin_test_namespace;
 
 pub const RUNTIME_API_KEY_CREDENTIAL_ID: &str = "runtime-api-key";
 pub const WINDOWS_CREDENTIAL_BACKEND: &str = "windows-credential-manager";

@@ -1,5 +1,5 @@
+#[cfg(test)]
 pub(crate) mod context;
-pub(crate) mod git_adapter;
 pub(crate) mod path_authority;
 mod registry;
 mod validator;

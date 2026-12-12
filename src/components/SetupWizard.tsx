@@ -40,6 +40,7 @@ export function isValidExtensionInput(raw: string): boolean {
 }
 
 const permissionDescriptions: Record<PermissionLevel, string> = {
+  readOnly: "允许读取工作区文件。",
   approval: "读写都要确认",
   autoRead: "仅写需确认",
   directReadWrite: "读写直接执行",
@@ -51,6 +52,7 @@ type Props = {
   folder: string;
   permission: PermissionLevel;
   shellEnabled?: boolean;
+  shellAutoApprove?: boolean;
   port: string;
   invalidPort: boolean;
   tunnel: TunnelSnapshot | null;
@@ -65,9 +67,11 @@ type Props = {
   notice?: { text: string; isError: boolean } | null;
   onStep: (step: number) => void;
   onChooseChannel: (channel: BridgeChannel) => void;
+  onChooseGpt?: () => void;
   onChooseFolder: () => void;
   onPermission: (permission: PermissionLevel) => void;
   onToggleShellEnabled?: (enabled: boolean) => void;
+  onToggleShellAutoApprove?: (enabled: boolean) => void;
   onPort: (port: string) => void;
   onChangeExtensionOrigin?: (origin: string) => void;
   onApplyExtensionOrigin?: (origin: string) => void;
@@ -138,6 +142,10 @@ export function SetupWizard(props: Props) {
               <span><strong>{bridgeChannelNames[choice.channel]}</strong><small>{choice.description}</small></span>
             </button>
           ))}
+          {props.onChooseGpt && <button type="button" className="wb-guide-choice" onClick={props.onChooseGpt}>
+            <ChannelPageIcon page="gpt" connected />
+            <span><strong>GPT Chat</strong><small>使用 OpenAI Secure MCP Tunnel 接入本机工作区</small></span>
+          </button>}
         </div>
       )}
       {step === 2 && (
@@ -164,6 +172,22 @@ export function SetupWizard(props: Props) {
                 checked={props.shellEnabled ?? true}
                 disabled={busy}
                 onChange={(event) => props.onToggleShellEnabled?.(event.target.checked)}
+              />
+            </label>
+          )}
+          {props.onToggleShellAutoApprove && (
+            <label
+              className="wb-toggle-row wb-shell-approval-box"
+              title={(props.shellEnabled ?? true) && props.permission === "directReadWrite" ? undefined : "仅在「直接读写」权限且启用命令行时可用"}
+            >
+              <span>命令行免审批</span>
+              <input
+                type="checkbox"
+                role="switch"
+                className="wb-toggle"
+                checked={Boolean((props.shellEnabled ?? true) && props.permission === "directReadWrite" && props.shellAutoApprove)}
+                disabled={busy || !(props.shellEnabled ?? true) || props.permission !== "directReadWrite"}
+                onChange={(event) => props.onToggleShellAutoApprove?.(event.target.checked)}
               />
             </label>
           )}

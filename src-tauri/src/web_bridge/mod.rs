@@ -2,9 +2,15 @@
 pub(crate) mod commands;
 pub(crate) mod config_and_state;
 mod context;
+pub(crate) mod matrix;
+const GPT_SESSION_STORE: &str = "webridge-gpt-chat-sessions.json";
 pub(crate) mod gateway;
 mod loopback;
+mod runtime_paths;
+pub(crate) mod openai_tunnel;
 mod tasks;
+mod task_archive;
+mod connection_diagnostics;
 pub(crate) mod oauth;
 pub(crate) mod tunnel;
 #[cfg(test)]
@@ -29,17 +35,14 @@ pub(crate) use commands::{
     gemini_web_oauth_create_static_client, gemini_web_oauth_decide, gemini_web_oauth_revoke,
     gemini_web_open_guide_link, gemini_web_open_url, gemini_web_remove_saved_folder,
     gemini_web_review, gemini_web_review_all, gemini_web_revert_change, gemini_web_save_folder,
-    gemini_web_set_auto_start, gemini_web_set_folder, gemini_web_set_permission,
-    gemini_web_set_presets, gemini_web_set_remember_folders, gemini_web_set_shell_auto_approve,
-    gemini_web_set_shell_enabled, gemini_web_start, gemini_web_status, gemini_web_stop,
-    gemini_web_tailscale_reset,
+    gemini_web_set_presets, gemini_web_set_remember_folders, gemini_web_tailscale_reset,
 };
 #[allow(unused_imports)]
 pub(crate) use config_and_state::{
     BridgeChannel, CommandDetails, CommandLog, HttpReply, LogEntry, SavedWebBridgeConfig,
-    StartConfig, Status, StatusProjection, WebBridgeState, default_deepseek_port,
+    WebBridgeState, default_deepseek_port,
     default_local_port, default_tailscale_hostname, default_true, gemini_web_choose_folder,
-    gemini_web_load_config, handle_request, push_log, push_log_entry,
+    handle_request, push_log, push_log_entry,
 };
 #[allow(unused_imports)]
 pub(crate) use gateway::{
@@ -54,6 +57,7 @@ pub(crate) use oauth::{
 pub(crate) use tunnel::{
     TailscaleEngine, TailscaleLaunch, TunnelHandle, TunnelMode, TunnelSnapshot,
 };
+
 
 #[derive(Deserialize)]
 #[allow(dead_code)]

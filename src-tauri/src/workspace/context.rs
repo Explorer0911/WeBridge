@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::path_authority::{PathAuthorityError, WorkspaceResolver};
@@ -12,8 +11,6 @@ const MAX_CANDIDATE_FILES: usize = 96;
 const MAX_DISCOVERY_FILES: usize = 512;
 const MAX_DISCOVERY_DEPTH: usize = 6;
 const MAX_FILE_BYTES: u64 = 128 * 1024;
-const MAX_RELEVANT_RANGES: usize = 12;
-const MAX_RANGE_LINES: usize = 9;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ContextService {
@@ -44,93 +41,6 @@ impl ContextService {
             filesystem,
             project_root,
         })
-    }
-
-    pub(crate) fn discovery_metadata(&self) -> Value {
-        json!({
-            "important_files": self.important_files(),
-            "instructions": self.discover_instructions()
-        })
-    }
-
-    pub(crate) fn prepare(&self, objective: &str) -> Value {
-        let instructions = self.discover_instructions();
-        let important_files = self.important_files();
-        let related = self.select_related_files(objective);
-        let (ranges, files_read) = self.read_relevant_ranges(objective, &instructions, &related);
-        json!({
-            "instructions": instructions,
-            "important_files": important_files,
-            "related_files": related,
-            "relevant_ranges": ranges,
-            "files_read": files_read
-        })
-    }
-
-    pub(crate) fn discover_instructions(&self) -> Vec<String> {
-        let mut result = Vec::new();
-        let mut cursor = Some(self.project_root.as_path());
-        while let Some(directory) = cursor {
-            for name in ["AGENTS.md", ".github/copilot-instructions.md"] {
-                let candidate = directory.join(name);
-                if candidate.is_file() {
-                    if let Ok(path) = self.authority.display_path(&candidate) {
-                        if !result.contains(&path) {
-                            result.push(path);
-                        }
-                    }
-                }
-            }
-            if self.authority.discovery_stops_at(directory) {
-                break;
-            }
-            cursor = directory.parent();
-        }
-        for name in ["START_HERE.md", "README.md"] {
-            if let Some(root) = self.authority.canonical_root() {
-                let candidate = root.join(name);
-                if candidate.is_file() {
-                    if let Ok(path) = self.authority.display_path(&candidate) {
-                        if !result.contains(&path) {
-                            result.push(path);
-                        }
-                    }
-                }
-            }
-        }
-        result.truncate(12);
-        result
-    }
-
-    pub(crate) fn important_files(&self) -> Vec<String> {
-        let names = [
-            "package.json",
-            "Cargo.toml",
-            "pyproject.toml",
-            "go.mod",
-            "pom.xml",
-            "build.gradle",
-            "build.gradle.kts",
-            "Makefile",
-            "CMakeLists.txt",
-            "tsconfig.json",
-            "vite.config.ts",
-            "vite.config.js",
-            "README.md",
-            "AGENTS.md",
-            "START_HERE.md",
-        ];
-        let mut result = Vec::new();
-        for name in names {
-            let candidate = self.project_root.join(name);
-            if candidate.is_file() {
-                if let Ok(path) = self.authority.display_path(&candidate) {
-                    result.push(path);
-                }
-            }
-        }
-        result.truncate(20);
-        result
     }
 
     pub(crate) fn select_related_files(&self, objective: &str) -> Vec<String> {
@@ -189,68 +99,6 @@ impl ContextService {
         scored.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
         scored.truncate(MAX_CANDIDATE_FILES);
         scored
-    }
-
-    fn read_relevant_ranges(
-        &self,
-        objective: &str,
-        instructions: &[String],
-        related: &[String],
-    ) -> (Vec<Value>, Vec<Value>) {
-        let tokens = objective_tokens(objective);
-        let mut ordered = Vec::new();
-        ordered.extend(instructions.iter().cloned());
-        ordered.extend(related.iter().cloned());
-        let mut seen = BTreeSet::new();
-        ordered.retain(|path| seen.insert(path.clone()));
-
-        let mut ranges = Vec::new();
-        let mut metadata = Vec::new();
-        for relative in ordered {
-            if ranges.len() >= MAX_RELEVANT_RANGES {
-                break;
-            }
-            let Ok(bytes) = self
-                .filesystem
-                .read_bytes_bounded(&relative, MAX_FILE_BYTES as usize)
-            else {
-                continue;
-            };
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            let lines = text.lines().collect::<Vec<_>>();
-            if lines.is_empty() {
-                continue;
-            }
-            let hit = if instructions.contains(&relative) {
-                Some(0)
-            } else {
-                lines.iter().position(|line| {
-                    let lower = line.to_lowercase();
-                    tokens.is_empty() || tokens.iter().any(|token| lower.contains(token.as_str()))
-                })
-            };
-            let Some(hit) = hit else { continue };
-            let start = hit.saturating_sub(3);
-            let end = (start + MAX_RANGE_LINES).min(lines.len());
-            let snippet = lines[start..end].join("\n");
-            let identity = sha256_hex(&bytes);
-            ranges.push(json!({
-                "path": relative,
-                "start_line": start + 1,
-                "end_line": end,
-                "text": snippet
-            }));
-            metadata.push(json!({
-                "path": relative,
-                "start_line": start + 1,
-                "end_line": end,
-                "content_sha256": identity,
-                "bytes": bytes.len()
-            }));
-        }
-        (ranges, metadata)
     }
 
     fn candidate_files(&self) -> Vec<PathBuf> {

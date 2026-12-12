@@ -16,6 +16,16 @@ const ERROR_NOT_FOUND_CODE: u32 = 1168;
 const TARGET_PREFIX: &str = "WeBridge/RuntimeApiKey/";
 const LEGACY_TARGET_PREFIX: &str = "GeminiWebBridge/RuntimeApiKey/";
 
+// Only compiled for explicitly enabled benchmark targets.
+#[cfg(feature = "runtime-bench")]
+static TEST_NAMESPACE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(feature = "runtime-bench")]
+pub(crate) fn begin_test_namespace(namespace: String) {
+    assert!(namespace.starts_with("d5-test-") && namespace.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    assert!(TEST_NAMESPACE.set(namespace).is_ok(), "test namespace already set");
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsCredentialStore {
     credential_id: String,
@@ -41,6 +51,11 @@ impl WindowsCredentialStore {
         {
             return Err(CredentialStoreError::InvalidCredentialId);
         }
+        #[cfg(feature = "runtime-bench")]
+        let credential_id = match TEST_NAMESPACE.get() {
+            Some(namespace) => format!("{namespace}-{credential_id}"),
+            None => credential_id,
+        };
         let target_name = format!("{TARGET_PREFIX}{credential_id}");
         Ok(Self {
             credential_id,

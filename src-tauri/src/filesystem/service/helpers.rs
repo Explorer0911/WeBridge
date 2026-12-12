@@ -11,6 +11,7 @@ pub(super) fn validate_walk_bounds(max_depth: u32, max_entries: usize) -> Result
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn collect_content_matches(
     matches: &mut Vec<FilesystemContentMatch>,
     path: &str,
@@ -305,6 +306,7 @@ pub(super) fn map_rename_error(error: std::io::Error) -> FilesystemError {
     }
 }
 
+#[cfg(test)]
 pub(super) fn sha256_open_file(
     file: &mut File,
     cancellation: &FilesystemCancellation,
@@ -326,6 +328,7 @@ pub(super) fn sha256_open_file(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+#[cfg(test)]
 pub(super) fn copy_with_cancellation<R: Read, W: Write>(
     input: &mut R,
     output: &mut W,
@@ -456,6 +459,7 @@ pub(super) fn rename_path(source: &Path, destination: &Path, overwrite: bool) ->
     fs::rename(source, destination)
 }
 
+#[cfg(test)]
 pub(super) fn is_cross_volume(error: &std::io::Error) -> bool {
     #[cfg(windows)]
     {
@@ -467,6 +471,7 @@ pub(super) fn is_cross_volume(error: &std::io::Error) -> bool {
     }
 }
 
+#[cfg(test)]
 pub(super) fn sha256_file(
     path: &Path,
     cancellation: &FilesystemCancellation,
@@ -487,8 +492,10 @@ pub(super) fn sha256_file(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+#[cfg(test)]
 pub(super) type TreeManifestEntry = (String, &'static str, u64, Option<String>);
 
+#[cfg(test)]
 pub(super) fn tree_manifest(
     root: &Path,
     max_depth: u32,
@@ -551,6 +558,7 @@ pub(super) fn tree_manifest(
     Ok(manifest)
 }
 
+#[cfg(test)]
 pub(super) fn wildcard_match(pattern: &str, value: &str) -> bool {
     let pattern = pattern.to_ascii_lowercase().into_bytes();
     let value = value.to_ascii_lowercase().into_bytes();
@@ -577,6 +585,7 @@ pub(super) fn wildcard_match(pattern: &str, value: &str) -> bool {
     p == pattern.len()
 }
 
+#[cfg(test)]
 pub(super) fn relative_from_display(root: &str, child: &str) -> Result<String, FilesystemError> {
     if root == "." {
         return Ok(child.to_string());
@@ -588,6 +597,7 @@ pub(super) fn relative_from_display(root: &str, child: &str) -> Result<String, F
         .ok_or(FilesystemError::OutsideAuthority)
 }
 
+#[cfg(test)]
 pub(super) fn join_display(root: &str, relative: &str) -> String {
     if root == "." {
         relative.to_string()

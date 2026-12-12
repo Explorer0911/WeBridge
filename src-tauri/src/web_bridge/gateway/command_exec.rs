@@ -435,6 +435,21 @@ pub(super) fn resolve_powershell() -> &'static ResolvedPowerShell {
     })
 }
 
+pub(in crate::web_bridge) fn powershell_command(shell: &ShellCommand) -> Command {
+    let ps = resolve_powershell();
+    let wrapped = format!(
+        "$ProgressPreference='SilentlyContinue'; [Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $PSDefaultParameterValues['*:Encoding']='utf8';\n{}",
+        shell.command
+    );
+    let mut command = Command::new(&ps.program);
+    command.args(["-NoLogo", "-NoProfile", "-NonInteractive"]);
+    #[cfg(windows)]
+    command.args(["-ExecutionPolicy", "Bypass"]);
+    command.args(["-Command", &wrapped]);
+    command.env("PYTHONUTF8", "1").env("GIT_PAGER", "cat");
+    command
+}
+
 fn execute_powershell_value(
     shell: &ShellCommand,
     cancelled: &dyn Fn() -> bool,
@@ -448,17 +463,7 @@ fn execute_powershell_value(
             ..CommandDetails::default()
         },
     );
-    let ps = resolve_powershell();
-    let wrapped = format!(
-        "$ProgressPreference='SilentlyContinue'; [Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $PSDefaultParameterValues['*:Encoding']='utf8';\n{}",
-        shell.command
-    );
-    let mut command = Command::new(&ps.program);
-    command.args(["-NoLogo", "-NoProfile", "-NonInteractive"]);
-    #[cfg(windows)]
-    command.args(["-ExecutionPolicy", "Bypass"]);
-    command.args(["-Command", &wrapped]);
-    command.env("PYTHONUTF8", "1").env("GIT_PAGER", "cat");
+    let command = powershell_command(shell);
     let started = Instant::now();
     let output = match run_command(
         command,

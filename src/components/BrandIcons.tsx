@@ -83,6 +83,7 @@ const channelBrandAssets = {
   web: new URL("../../assets/icons/gemini-web.png", import.meta.url).href,
   aistudio: new URL("../../assets/icons/ai-studio.png", import.meta.url).href,
   deepseek: new URL("../../assets/icons/deepseek.svg", import.meta.url).href,
+  gpt: new URL("../../assets/icons/chatgpt.svg", import.meta.url).href,
 };
 
 export function ChannelPageIcon({
@@ -90,7 +91,7 @@ export function ChannelPageIcon({
   connected,
   connecting = false,
 }: {
-  page: WebBridgePage;
+  page: WebBridgePage | "gpt";
   connected: boolean;
   connecting?: boolean;
 }) {

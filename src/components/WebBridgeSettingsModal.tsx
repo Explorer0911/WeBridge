@@ -1,3 +1,4 @@
+import { ThemeSection, PolicySection, PresetCommandsSection } from "./ChannelSettingsSections";
 import { WebBridgeDialog, type WebBridgeNotice } from "./WebBridgeDialog";
 import { useState } from "react";
 import {
@@ -10,10 +11,6 @@ import {
   type WebBridgePage,
   bridgeChannelForPage,
   bridgeChannelNames,
-  presetTemplates,
-  surfaceThemeLabels,
-  shortPermissionLabels,
-  splitPresetArgs,
 } from "./webBridgeTypes";
 import { isValidExtensionInput, normalizeExtensionInput } from "./SetupWizard";
 
@@ -21,10 +18,13 @@ type Props = {
   isRunning: boolean;
   page: WebBridgePage;
   webRunning: boolean;
-  onRestartWeb: () => void;
+  endpointUrl?: string | null;
+  copiedKey?: string | null;
+  onCopyEndpoint?: (tokenOnly?: boolean) => void;
   busy: boolean;
   permissionLevel: PermissionLevel;
   shellEnabled: boolean;
+  shellAutoApprove: boolean;
   allowListFiles: boolean;
   wakeOnApproval: boolean;
   autoStart: boolean;
@@ -42,6 +42,7 @@ type Props = {
   staticCreds: StaticClientCreds | null;
   onChangePermission: (level: PermissionLevel) => void;
   onChangeShellEnabled: (enabled: boolean) => void;
+  onChangeShellAutoApprove: (enabled: boolean) => void;
   onChangeAllowListFiles: (enabled: boolean) => void;
   onChangeWakeOnApproval: (enabled: boolean) => void;
   onChangeAutoStart: (enabled: boolean) => void;
@@ -60,40 +61,17 @@ type Props = {
   onClose: () => void;
 };
 
-function SettingsToggle({
-  label,
-  checked,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  disabled: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <label className="wb-toggle-row">
-      <span>{label}</span>
-      <input
-        type="checkbox"
-        role="switch"
-        className="wb-toggle"
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-    </label>
-  );
-}
-
 export function WebBridgeSettingsModal({
   isRunning,
   page,
   webRunning,
-  onRestartWeb,
+  endpointUrl = null,
+  copiedKey = null,
+  onCopyEndpoint,
   busy,
   permissionLevel,
   shellEnabled,
+  shellAutoApprove,
   allowListFiles,
   wakeOnApproval,
   autoStart,
@@ -111,6 +89,7 @@ export function WebBridgeSettingsModal({
   staticCreds,
   onChangePermission,
   onChangeShellEnabled,
+  onChangeShellAutoApprove,
   onChangeAllowListFiles,
   onChangeWakeOnApproval,
   onChangeAutoStart,
@@ -129,15 +108,11 @@ export function WebBridgeSettingsModal({
   onClose,
 }: Props) {
   const [confirmReset, setConfirmReset] = useState(false);
-  const [presetName, setPresetName] = useState("");
   const [draftExtensionOrigin, setDraftExtensionOrigin] = useState(extensionOrigin);
   const [savingExtensionOrigin, setSavingExtensionOrigin] = useState(false);
   const normalizedDraftOrigin = normalizeExtensionInput(draftExtensionOrigin);
   const normalizedCurrentOrigin = normalizeExtensionInput(extensionOrigin);
   const invalidExtensionOrigin = !isValidExtensionInput(draftExtensionOrigin);
-  const [presetCommand, setPresetCommand] = useState("");
-  const [presetArgsText, setPresetArgsText] = useState("");
-  const [presetDesc, setPresetDesc] = useState("");
   const [staticName, setStaticName] = useState("Gemini Developer Mode");
   const [staticRedirect, setStaticRedirect] = useState("");
 
@@ -152,51 +127,10 @@ export function WebBridgeSettingsModal({
       notice={notice}
       onClose={onClose}
     >
-        <section className="wb-setting-group">
-          <div className="wb-setting-title">浅色画布分层</div>
-          <div className="wb-segmented" role="radiogroup" aria-label="浅色画布分层">
-            {(["default", "crystal", "alabaster"] as const).map((item) => (
-              <button
-                key={item}
-                type="button"
-                role="radio"
-                aria-checked={surfaceTheme === item}
-                disabled={busy}
-                className={`wb-seg-btn ${surfaceTheme === item ? "selected" : ""}`}
-                onClick={() => onChangeSurfaceTheme(item)}
-              >
-                {surfaceThemeLabels[item]}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="wb-setting-group">
-          <div className="wb-setting-title">权限模式</div>
-          <div className="wb-segmented" role="radiogroup" aria-label="权限模式">
-            {(["approval", "autoRead", "directReadWrite"] as const).map((lvl) => (
-              <button
-                key={lvl}
-                type="button"
-                role="radio"
-                aria-checked={permissionLevel === lvl}
-                disabled={busy}
-                className={`wb-seg-btn ${permissionLevel === lvl ? "selected" : ""}`}
-                onClick={() => onChangePermission(lvl)}
-              >
-                {shortPermissionLabels[lvl]}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="wb-setting-group">
-          <SettingsToggle label="启用命令行" checked={shellEnabled} disabled={busy} onChange={onChangeShellEnabled} />
-          <SettingsToggle label="启动时自动连接" checked={autoStart} disabled={busy} onChange={onChangeAutoStart} />
-          <SettingsToggle label="允许列出文件名" checked={allowListFiles} disabled={busy} onChange={onChangeAllowListFiles} />
-          <SettingsToggle label="审批时自动弹窗" checked={wakeOnApproval} disabled={busy} onChange={onChangeWakeOnApproval} />
-        </section>
-
+        <ThemeSection theme={surfaceTheme} busy={busy} onChange={onChangeSurfaceTheme} />
+        <PolicySection permission={permissionLevel} shellEnabled={shellEnabled} shellAutoApprove={shellAutoApprove} autoStart={autoStart}
+          busy={busy} onPermission={onChangePermission} onShell={onChangeShellEnabled} onShellAutoApprove={onChangeShellAutoApprove} onAutoStart={onChangeAutoStart}
+          shared={{ allowListFiles, wakeOnApproval, onAllowListFiles: onChangeAllowListFiles, onWakeOnApproval: onChangeWakeOnApproval }} />
         {page === "web" ? (
         <section className="wb-setting-group">
           <div className="wb-setting-title">Tailscale 连接</div>
@@ -297,10 +231,19 @@ export function WebBridgeSettingsModal({
                 )}
               </>
             )}
-            {webRunning && (
-              <button type="button" className="secondary wb-btn-sm" disabled={busy} onClick={onRestartWeb}>
-                重启 Web 桥接
-              </button>
+            {isRunning && endpointUrl && onCopyEndpoint && (
+              <div className="wb-gpt-copy-row">
+                <span className="wb-gpt-copy-label">MCP 地址</span>
+                <code className="wb-gpt-copy-value">{endpointUrl}</code>
+                <button
+                  type="button"
+                  className="secondary wb-btn-sm"
+                  disabled={busy}
+                  onClick={() => onCopyEndpoint(false)}
+                >
+                  {copiedKey === `settings-${page}-url` ? "已复制地址" : "复制 MCP 地址"}
+                </button>
+              </div>
             )}
           </div>
         </section>
@@ -323,8 +266,8 @@ export function WebBridgeSettingsModal({
             <label className="field" style={{ margin: 0, flex: 1, minWidth: 0 }}>
               <span>扩展 ID</span>
               <div className="inline-actions" style={{ alignItems: "center" }}>
-                <input type="text" style={{ flex: 1, minWidth: 0 }} value={draftExtensionOrigin} placeholder="32 位扩展 ID" aria-invalid={invalidExtensionOrigin} disabled={busy || savingExtensionOrigin} onChange={(event) => { const nextValue = event.target.value; setDraftExtensionOrigin(nextValue); onChangeExtensionOrigin(normalizeExtensionInput(nextValue)); }} />
-                <button type="button" className="secondary wb-btn-sm" style={{ flexShrink: 0 }} disabled={busy || savingExtensionOrigin || invalidExtensionOrigin || normalizedDraftOrigin === normalizedCurrentOrigin} onClick={() => { setSavingExtensionOrigin(true); void (async () => { try { onChangeExtensionOrigin(normalizedDraftOrigin); await onSaveExtensionOrigin?.(normalizedDraftOrigin); } finally { setSavingExtensionOrigin(false); } })(); }}>确定</button>
+                <input type="text" style={{ flex: 1, minWidth: 0 }} value={draftExtensionOrigin} placeholder="32 位扩展 ID" aria-invalid={invalidExtensionOrigin} disabled={busy || savingExtensionOrigin} onChange={(event) => { const nextValue = event.target.value; setDraftExtensionOrigin(nextValue); }} />
+                <button type="button" className="secondary wb-btn-sm" style={{ flexShrink: 0 }} disabled={busy || savingExtensionOrigin || invalidExtensionOrigin || normalizedDraftOrigin === normalizedCurrentOrigin} onClick={() => { setSavingExtensionOrigin(true); void (async () => { try { if (onSaveExtensionOrigin) await onSaveExtensionOrigin(normalizedDraftOrigin); else onChangeExtensionOrigin(normalizedDraftOrigin); } finally { setSavingExtensionOrigin(false); } })(); }}>确定</button>
               </div>
             </label>
           </div>
@@ -333,110 +276,38 @@ export function WebBridgeSettingsModal({
               请输入 1–65535，或留空。
             </p>
           )}
+          {isRunning && endpointUrl && onCopyEndpoint && (
+            <div className="wb-gpt-copy-row" style={{ marginTop: 8 }}>
+              <span className="wb-gpt-copy-label">回环地址</span>
+              <code className="wb-gpt-copy-value">{endpointUrl}</code>
+              <div className="inline-actions">
+                <button
+                  type="button"
+                  className="secondary wb-btn-sm"
+                  disabled={busy}
+                  onClick={() => onCopyEndpoint(false)}
+                >
+                  {copiedKey === `settings-${page}-url` ? "已复制地址" : "复制扩展连接地址"}
+                </button>
+                <button
+                  type="button"
+                  className="secondary wb-btn-sm"
+                  disabled={busy}
+                  onClick={() => onCopyEndpoint(true)}
+                >
+                  {copiedKey === `settings-${page}-token` ? "已复制口令" : "复制 Bearer 口令"}
+                </button>
+              </div>
+            </div>
+          )}
         </section>
         )}
 
-        <section className="wb-setting-group">
-          <div className="wb-setting-title">预设命令白名单（{presets.length}）</div>
-          {presets.length > 0 && (
-            <div className="wb-client-list" style={{ marginBottom: 8 }}>
-              {presets.map((preset) => (
-                <div className="wb-client-row" key={preset.name}>
-                  <div>
-                    <strong>{preset.name}</strong>
-                    <div className="wb-muted wb-small">
-                      <code>{[preset.command, ...preset.args].join(" ")}</code>
-                      {preset.description ? ` · ${preset.description}` : ""}
-                    </div>
-                  </div>
-                  <button
-                    className="secondary wb-mini-btn"
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      onSavePresets(
-                        presets.filter(
-                          (item) => item.name.toLowerCase() !== preset.name.toLowerCase(),
-                        ),
-                      )
-                    }
-                  >
-                    删除
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="wb-recent-row" style={{ marginTop: 0, marginBottom: 8 }}>
-            {presetTemplates.map((tpl) => {
-              const exists = presets.some(
-                (item) => item.name.toLowerCase() === tpl.name.toLowerCase(),
-              );
-              return (
-                <button
-                  key={tpl.name}
-                  type="button"
-                  className="wb-recent-chip"
-                  disabled={busy || exists}
-                  title={[tpl.command, ...tpl.args].join(" ")}
-                  onClick={() => onSavePresets([...presets, tpl])}
-                >
-                  + {tpl.name}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="wb-preset-grid">
-            <input
-              type="text"
-              value={presetName}
-              placeholder="预设名称（如 unit-test）"
-              onChange={(event) => setPresetName(event.target.value)}
-            />
-            <input
-              type="text"
-              value={presetCommand}
-              placeholder="可执行程序（如 cargo / npm）"
-              onChange={(event) => setPresetCommand(event.target.value)}
-            />
-            <input
-              type="text"
-              value={presetArgsText}
-              placeholder="参数（空格分隔）"
-              onChange={(event) => setPresetArgsText(event.target.value)}
-            />
-            <input
-              type="text"
-              value={presetDesc}
-              placeholder="说明（可选）"
-              onChange={(event) => setPresetDesc(event.target.value)}
-            />
-            <div className="wb-preset-grid-actions">
-              <button
-                className="secondary wb-btn-sm"
-                type="button"
-                disabled={busy || !presetName.trim() || !presetCommand.trim()}
-                onClick={() => {
-                  const nextItem: PresetCommand = {
-                    name: presetName.trim(),
-                    command: presetCommand.trim(),
-                    args: splitPresetArgs(presetArgsText),
-                    description: presetDesc.trim(),
-                  };
-                  onSavePresets([...presets, nextItem]);
-                  setPresetName("");
-                  setPresetCommand("");
-                  setPresetArgsText("");
-                  setPresetDesc("");
-                }}
-              >
-                添加预设
-              </button>
-            </div>
-          </div>
-        </section>
+        <PresetCommandsSection
+          presets={presets}
+          busy={busy}
+          onSavePresets={onSavePresets}
+        />
 
         {page === "web" && (
           <section className="wb-setting-group">

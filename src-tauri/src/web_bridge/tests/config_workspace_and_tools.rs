@@ -4,51 +4,45 @@ use super::*;
 fn saved_config_round_trips_auto_start_and_preferred_port() {
     let (temp, _) = temp_workspace();
     let cfg_path = temp.0.join(CONFIG_FILE_NAME);
-    let cfg = SavedWebBridgeConfig {
-        folder: r"D:\work\demo".into(),
-        auto_start: true,
-        preferred_port: Some(45678),
-        presets: vec![PresetCommand {
+    let mut cfg = SavedWebBridgeConfig::default();
+    cfg.presets = vec![PresetCommand {
             name: "unit-test".into(),
             command: "cargo".into(),
             args: vec!["test".into()],
             description: "Run cargo test".into(),
-        }],
-        ..SavedWebBridgeConfig::default()
-    };
+        }];
+    cfg.channel_mut(BridgeChannel::Web).workspace_path = Some(r"D:\work\demo".into());
+    cfg.channel_mut(BridgeChannel::Web).autostart = true;
+    cfg.channel_mut(BridgeChannel::Web).bind_port = Some(45678);
     write_saved_config(&cfg_path, &cfg).unwrap();
-    let loaded = load_saved_config(&cfg_path);
-    assert!(loaded.auto_start);
-    assert_eq!(loaded.preferred_port, Some(45678));
+    let loaded = load_saved_config(&cfg_path).unwrap();
+    assert!(loaded.channel_config(BridgeChannel::Web).autostart);
+    assert_eq!(loaded.channel_config(BridgeChannel::Web).bind_port, Some(45678));
     assert_eq!(loaded.presets.len(), 1);
     assert_eq!(loaded.presets[0].name, "unit-test");
 }
 
 #[test]
-fn start_config_accepts_the_desktop_form_and_defaults_for_old_settings() {
-    let config: StartConfig = serde_json::from_value(json!({
-        "folder": r"D:\work\demo",
-        "tunnelMode": "local",
-        "permissionLevel": "autoRead",
-        "allowListFiles": true,
-        "wakeOnApproval": true,
-        "rememberFolders": false,
-        "autoStart": true
-    }))
-    .unwrap();
-    assert_eq!(config.tunnel_mode, TunnelMode::Local);
-    assert!(!config.remember_folders);
-    assert!(config.auto_start);
+fn start_options_accept_selected_connection_and_defaults_for_old_settings() {
+    use crate::web_bridge::matrix::{ChannelStartOptions, apply_start_options};
+    let options: ChannelStartOptions = serde_json::from_value(json!({
+        "bind_port": 38457, "extension_origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+    })).unwrap();
+    let mut saved = SavedWebBridgeConfig::default();
+    let config = apply_start_options(&mut saved, BridgeChannel::Local, &options).unwrap();
+    assert_eq!(config.bind_port, Some(38457));
+    assert!(saved.remember_folders());
+    assert_eq!(saved.channel_config(BridgeChannel::DeepSeek).bind_port, Some(38451));
+    assert!(serde_json::from_value::<ChannelStartOptions>(json!({"permission_level":"direct_read_write"})).is_err());
 
-    let old: SavedWebBridgeConfig = serde_json::from_value(json!({
+    let old = crate::web_bridge::config_and_state::decode_saved_config(&serde_json::to_vec(&json!({
         "folder": r"D:\work\demo",
         "tunnelMode": "external",
         "recentFolders": [r"D:\work\demo"]
-    }))
-    .unwrap();
+    })).unwrap()).unwrap();
     assert_eq!(old.tunnel_mode, TunnelMode::Tailscale);
-    assert!(old.remember_folders);
-    assert_eq!(old.recent_folders, [r"D:\work\demo"]);
+    assert!(old.remember_folders());
+    assert_eq!(old.global_defaults.recent_folders, [r"D:\work\demo"]);
 }
 
 #[test]
@@ -67,31 +61,31 @@ fn legacy_config_migrates_each_channel_and_then_keeps_settings_independent() {
             .to_string(),
         )
         .unwrap();
-        let mut saved = load_saved_config(&path);
-        assert_eq!(saved.local_folder.as_deref(), Some(r"D:\work\old"));
+        let mut saved = load_saved_config(&path).unwrap();
+        assert_eq!(saved.channel_config(BridgeChannel::Local).workspace_path.as_deref(), Some(r"D:\work\old"));
         assert_eq!(
-            saved.local_permission_level,
+            Some(saved.channel_config(BridgeChannel::Local).permission_level),
             Some(PermissionLevel::Approval)
         );
-        assert_eq!(saved.local_auto_start, Some(true));
-        assert_eq!(saved.auto_start, web_auto_start);
+        assert_eq!(Some(saved.channel_config(BridgeChannel::Local).autostart), Some(true));
+        assert_eq!(saved.channel_config(BridgeChannel::Web).autostart, web_auto_start);
 
         saved.set_workspace(BridgeChannel::Web, r"D:\work\web");
         saved.set_workspace(BridgeChannel::Local, r"D:\work\studio");
-        saved.local_auto_start = Some(false);
-        saved.local_permission_level = Some(PermissionLevel::AutoRead);
+        saved.channel_mut(BridgeChannel::Local).autostart = false;
+        saved.channel_mut(BridgeChannel::Local).permission_level = PermissionLevel::AutoRead;
         write_saved_config(&path, &saved).unwrap();
-        let saved = load_saved_config(&path);
-        assert_eq!(saved.folder, r"D:\work\web");
-        assert_eq!(saved.local_folder.as_deref(), Some(r"D:\work\studio"));
-        assert_eq!(saved.recent_folders, [r"D:\work\studio", r"D:\work\web"]);
-        assert_eq!(saved.permission_level, PermissionLevel::Approval);
+        let saved = load_saved_config(&path).unwrap();
+        assert_eq!(saved.channel_config(BridgeChannel::Web).workspace_path.unwrap_or_default(), r"D:\work\web");
+        assert_eq!(saved.channel_config(BridgeChannel::Local).workspace_path.as_deref(), Some(r"D:\work\studio"));
+        assert_eq!(saved.global_defaults.recent_folders, [r"D:\work\studio", r"D:\work\web"]);
+        assert_eq!(saved.channel_config(BridgeChannel::Web).permission_level, PermissionLevel::Approval);
         assert_eq!(
-            saved.local_permission_level,
+            Some(saved.channel_config(BridgeChannel::Local).permission_level),
             Some(PermissionLevel::AutoRead)
         );
-        assert_eq!(saved.auto_start, web_auto_start);
-        assert_eq!(saved.local_auto_start, Some(false));
+        assert_eq!(saved.channel_config(BridgeChannel::Web).autostart, web_auto_start);
+        assert_eq!(Some(saved.channel_config(BridgeChannel::Local).autostart), Some(false));
     }
 }
 
@@ -103,36 +97,36 @@ fn workspace_memory_keeps_manual_entries_and_honors_automatic_recording() {
     for index in 0..=MAX_RECENT_FOLDERS {
         cfg.set_workspace(BridgeChannel::Web, &format!(r"D:\work\project-{index}"));
     }
-    assert_eq!(cfg.recent_folders.len(), MAX_RECENT_FOLDERS);
-    assert!(!cfg.recent_folders.iter().any(|path| path.ends_with("-0")));
+    assert_eq!(cfg.global_defaults.recent_folders.len(), MAX_RECENT_FOLDERS);
+    assert!(!cfg.global_defaults.recent_folders.iter().any(|path| path.ends_with("-0")));
 
     cfg.set_workspace(BridgeChannel::Web, r" d:\work\PROJECT-2 ");
-    assert_eq!(cfg.recent_folders[0], r"d:\work\PROJECT-2");
+    assert_eq!(cfg.global_defaults.recent_folders[0], r"d:\work\PROJECT-2");
     assert_eq!(
-        cfg.recent_folders
+        cfg.global_defaults.recent_folders
             .iter()
             .filter(|path| path.eq_ignore_ascii_case(r"D:\work\project-2"))
             .count(),
         1
     );
-    cfg.remember_folders = false;
-    let previous = cfg.recent_folders.clone();
+    cfg.global_defaults.remember_folders = Some(false);
+    let previous = cfg.global_defaults.recent_folders.clone();
     cfg.set_workspace(BridgeChannel::Web, r"D:\work\temporary");
-    assert_eq!(cfg.recent_folders, previous);
-    assert_eq!(cfg.folder, r"D:\work\temporary");
+    assert_eq!(cfg.global_defaults.recent_folders, previous);
+    assert_eq!(cfg.channel_config(BridgeChannel::Web).workspace_path.unwrap_or_default(), r"D:\work\temporary");
 
-    let current = cfg.folder.clone();
+    let current = cfg.channel_config(BridgeChannel::Web).workspace_path.unwrap_or_default().clone();
     record_recent_folder(&mut cfg, &current);
     write_saved_config(&cfg_path, &cfg).unwrap();
-    let mut loaded = load_saved_config(&cfg_path);
-    assert!(!loaded.remember_folders);
-    assert_eq!(loaded.recent_folders[0], current);
+    let mut loaded = load_saved_config(&cfg_path).unwrap();
+    assert!(!loaded.remember_folders());
+    assert_eq!(loaded.global_defaults.recent_folders[0], current);
     remove_recent_folder(&mut loaded, r"d:\WORK\temporary");
     write_saved_config(&cfg_path, &loaded).unwrap();
 
-    let reloaded = load_saved_config(&cfg_path);
-    assert_eq!(reloaded.folder, current);
-    assert!(!reloaded.recent_folders.contains(&current));
+    let reloaded = load_saved_config(&cfg_path).unwrap();
+    assert_eq!(reloaded.channel_config(BridgeChannel::Web).workspace_path.unwrap_or_default(), current);
+    assert!(!reloaded.global_defaults.recent_folders.contains(&current));
 }
 
 #[test]
@@ -617,4 +611,112 @@ fn push_log_coalesces_consecutive_session_creation_entries() {
             "建立新的 MCP 会话",
         ]
     );
+}
+
+
+#[test]
+fn versioned_channel_config_is_single_source_and_corruption_fails_closed() {
+    let (temp, _) = temp_workspace();
+    let path = temp.0.join(CONFIG_FILE_NAME);
+    let legacy = json!({
+        "folder": "web-old", "localFolder": "studio-old", "deepseekFolder": "deepseek-old",
+        "localPort": 0, "extensionOrigin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+        "autoStart": true, "localAutoStart": false,
+        "recentFolders": ["web-old"], "rememberFolders": false,
+        "channels": {
+            "gemini_web": {"workspace_path":"stale-web-map","enabled":true},
+            "gpt_chat": {"workspace_path":"gpt-project","bind_port":38459,"permission_level":"read_only","shell_enabled":true,"shell_auto_approve":true}
+        }
+    });
+    fs::write(&path, legacy.to_string()).unwrap();
+    let mut cfg = load_saved_config(&path).unwrap();
+    assert_eq!(cfg.channel_config(BridgeChannel::Web).workspace_path.as_deref(), Some("web-old"));
+    assert!(cfg.channel_config(BridgeChannel::Web).enabled);
+    assert_eq!(cfg.channel_config(BridgeChannel::Local).bind_port, Some(0));
+    assert_eq!(cfg.channel_config(BridgeChannel::Local).extension_origin.as_deref(), Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop"));
+    assert!(!cfg.channel_config(BridgeChannel::Local).autostart);
+    assert!(!cfg.remember_folders());
+    assert!(!cfg.channel_config(BridgeChannel::GptChat).shell_enabled);
+    assert!(!cfg.channel_config(BridgeChannel::GptChat).shell_auto_approve);
+    cfg.channel_mut(BridgeChannel::DeepSeek).workspace_path = Some("deepseek-new".into());
+    write_saved_config(&path, &cfg).unwrap();
+    let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk["schema_version"], 2);
+    assert_eq!(disk["channels"].as_object().unwrap().len(), 4);
+    for key in ["folder","localFolder","deepseekFolder","permissionLevel","autoStart","recentFolders","rememberFolders","extensionOrigin"] {
+        assert!(disk.get(key).is_none(), "duplicate field: {key}");
+    }
+    let reopened = crate::web_bridge::config_and_state::decode_saved_config(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(reopened.channel_config(BridgeChannel::DeepSeek).workspace_path.as_deref(), Some("deepseek-new"));
+    assert_eq!(reopened.channel_config(BridgeChannel::GptChat).bind_port, Some(38459));
+    let invalid = b"{not-json";
+    fs::write(&path, invalid).unwrap();
+    assert!(load_saved_config(&path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), invalid);
+    fs::write(&path, br#"{"schema_version":999}"#).unwrap();
+    assert!(load_saved_config(&path).is_err());
+}
+
+#[test]
+fn channel_config_migration_preserves_map_only_config_and_global_defaults() {
+    let legacy = json!({
+        "channels": {
+            "google_studio": {"workspace_path": null, "follow_global_workspace": true, "bind_port": 0, "permission_level": "approval", "shell_enabled": false},
+            "gpt_chat": {"workspace_path": "gpt", "bind_port": 38453, "permission_level": "direct_read_write", "shell_enabled": true, "shell_auto_approve": true}
+        },
+        "global_defaults": {"workspace_path":"global","recent_folders":["global"],"remember_folders":false}
+    });
+    let cfg = crate::web_bridge::config_and_state::decode_saved_config(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let studio = cfg.channel_config(BridgeChannel::Local);
+    assert!(studio.follow_global_workspace);
+    assert!(studio.workspace_path.is_none());
+    assert_eq!(studio.effective_workspace(&cfg.global_defaults).as_deref(), Some("global"));
+    assert_eq!(studio.bind_port, Some(0));
+    assert_eq!(studio.permission_level, PermissionLevel::Approval);
+    assert!(!cfg.remember_folders());
+    assert_eq!(cfg.global_defaults.recent_folders, ["global"]);
+    assert!(cfg.channel_config(BridgeChannel::GptChat).shell_auto_approve);
+    assert_eq!(cfg.channel_config(BridgeChannel::DeepSeek).bind_port, Some(38451));
+}
+
+
+#[cfg(windows)]
+#[test]
+#[ignore = "D5 opt-in read-only migration of the user's existing WeBridge configuration"]
+fn d5_existing_config_migration_roundtrip() {
+    let source = std::env::var_os("WEBRIDGE_D5_CONFIG").map(PathBuf::from)
+        .expect("explicit existing WeBridge configuration path required");
+    let original = fs::read(&source).expect("existing config unreadable");
+    let raw: Value = serde_json::from_slice(&original).expect("existing config is not JSON");
+    let saved = match decode_saved_config(&original) {
+        Ok(config) => config,
+        Err(_) => panic!("existing config rejected by production decoder (details withheld)"),
+    };
+    let (temp, _) = temp_workspace();
+    let target = temp.0.join(CONFIG_FILE_NAME);
+    write_saved_config(&target, &saved).expect("temporary migration write failed");
+    let persisted = fs::read(&target).expect("temporary config unreadable");
+    let parsed: Value = serde_json::from_slice(&persisted).unwrap();
+    assert_eq!(parsed["schema_version"], 2);
+    let loaded = load_saved_config(&target).expect("canonical reread failed");
+    assert!(serde_json::to_value(&saved).unwrap() == serde_json::to_value(&loaded).unwrap(),
+        "canonical roundtrip mismatch");
+    let mut rows = Vec::new();
+    for id in BridgeChannel::ALL {
+        let c = loaded.channel_config(id);
+        let key = serde_json::to_value(id).unwrap();
+        let old = &raw["channels"][key.as_str().unwrap()];
+        let workspace = c.effective_workspace(&loaded.global_defaults);
+        let changes: Vec<_> = ["enabled", "autostart", "bind_port", "workspace_path", "follow_global_workspace",
+            "permission_level", "shell_enabled", "shell_auto_approve", "extension_origin", "tunnel_id"]
+            .into_iter().filter(|field| old.get(field).is_some() && old[*field] != parsed["channels"][key.as_str().unwrap()][*field]).collect();
+        rows.push(json!({"channel":key, "enabled":c.enabled, "autostart":c.autostart, "port":c.bind_port,
+            "workspace_exists":workspace.as_ref().is_some_and(|p|Path::new(p).is_dir()),
+            "extension_origin_set":c.extension_origin.is_some(), "tunnel_id_set":c.tunnel_id.is_some(),
+            "changed_fields_relative_to_legacy_map":changes}));
+    }
+    assert!(fs::read(&source).unwrap() == original, "source changed during audit");
+    println!("D5_CONFIG={}",json!({"legacy_schema":raw.get("schema_version"), "canonical_schema":2,
+        "roundtrip_equal":true,"source_unchanged":true,"channels":rows,
+        "tunnel_mode":loaded.tunnel_mode,"tailscale_engine":loaded.tailscale_engine,"preset_count":loaded.presets.len()}));
 }

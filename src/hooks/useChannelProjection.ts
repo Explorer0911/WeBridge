@@ -1,7 +1,7 @@
+import type { ChannelMatrix, ChannelSnapshot } from "./useChannelMatrix";
+import { permissionFromChannel } from "./channelActions";
 import {
   type PermissionLevel,
-  type PresetCommand,
-  type TailscaleEngine,
   type WebBridgePage,
   type WebBridgeStatus,
   bridgeChannelForPage,
@@ -12,67 +12,29 @@ import {
 } from "../components/webBridgeTypes";
 import type { ActivityFeedEntry } from "../components/WeBridgeActivityAndApprovals";
 
-export function useChannelProjection(params: {
+export function useChannelProjection({ page, matrix, status, tailscaleHostname, localPort, deepseekPort }: {
   page: WebBridgePage;
-  status: WebBridgeStatus | null;
-  webFolder: string;
-  localFolder: string;
-  deepseekFolder: string;
-  recentFolders: string[];
-  rememberFolders: boolean;
-  tailscaleEngine: TailscaleEngine;
+  matrix?: ChannelMatrix;
+  status: WebBridgeStatus | null; // Only for initial/static page fixtures.
   tailscaleHostname: string;
   localPort: string;
   deepseekPort: string;
-  permissionLevel: PermissionLevel;
-  localPermissionLevel: PermissionLevel;
-  deepseekPermissionLevel: PermissionLevel;
-  shellEnabledByChannel: { web: boolean; local: boolean; deepSeek: boolean };
-  autoStart: boolean;
-  localAutoStart: boolean;
-  deepseekAutoStart: boolean;
-  presets: PresetCommand[];
 }) {
-  const {
-    page,
-    status,
-    webFolder,
-    localFolder,
-    deepseekFolder,
-    recentFolders,
-    rememberFolders,
-    tailscaleEngine,
-    tailscaleHostname,
-    localPort,
-    deepseekPort,
-    permissionLevel,
-    localPermissionLevel,
-    deepseekPermissionLevel,
-    shellEnabledByChannel,
-    autoStart,
-    localAutoStart,
-    deepseekAutoStart,
-    presets,
-  } = params;
-
   const channel = bridgeChannelForPage[page];
-  const webPendingCount = (status?.pendingOAuth?.length ?? 0) + (status?.pending?.length ?? 0);
-  const localPendingCount = status?.localPending?.length ?? 0;
-  const deepseekPendingCount = status?.deepseekPending?.length ?? 0;
-  const pendingTotal =
-    channel === "web"
-      ? webPendingCount
-      : channel === "local"
-        ? localPendingCount
-        : deepseekPendingCount;
-
+  const web = matrix?.channels.gemini_web;
+  const local = matrix?.channels.google_studio;
+  const deepseek = matrix?.channels.deepseek_web;
   const localSlot = channelSlot(status, "local");
   const deepseekSlot = channelSlot(status, "deepSeek");
-  const currentWebFolder = status?.folder ?? webFolder;
-  const currentLocalFolder = status?.localFolder ?? (status?.folder || localFolder);
-  const currentDeepseekFolder = deepseekSlot.folder ?? (status?.folder || deepseekFolder);
-  const deepseekPermission = deepseekSlot.permissionLevel ?? deepseekPermissionLevel;
-  const deepseekAutoStartFlag = deepseekSlot.autoStart ?? deepseekAutoStart;
+  const current = channel === "web" ? web : channel === "local" ? local : deepseek;
+  const webPendingCount = web ? (web.web_connection?.pending_oauth.length ?? 0) + web.pending.length : (status?.pendingOAuth?.length ?? 0) + (status?.pending?.length ?? 0);
+  const localPendingCount = local?.pending.length ?? status?.localPending?.length ?? 0;
+  const deepseekPendingCount = deepseek?.pending.length ?? status?.deepseekPending?.length ?? 0;
+  const pendingTotal = channel === "web" ? webPendingCount : channel === "local" ? localPendingCount : deepseekPendingCount;
+  const folder = (snapshot: ChannelSnapshot | undefined, fallback: string | undefined) => snapshot ? snapshot.workspace_path ?? "" : fallback ?? "";
+  const currentWebFolder = folder(web, status?.folder);
+  const currentLocalFolder = folder(local, status?.localFolder ?? status?.folder);
+  const currentDeepseekFolder = folder(deepseek, status?.deepseekFolder ?? status?.folder);
   const fixedDeepseekPort = deepseekPort.trim() === "" ? 0 : Number(deepseekPort);
   const invalidDeepseekPort =
     deepseekPort.trim() !== "" &&
@@ -80,33 +42,22 @@ export function useChannelProjection(params: {
       !Number.isInteger(fixedDeepseekPort) ||
       fixedDeepseekPort < 1 ||
       fixedDeepseekPort > 65535);
-  const deepseekUrl = deepseekSlot.mcpUrl ?? null;
-  const deepseekRunning = Boolean(deepseekSlot.running ?? deepseekUrl);
+  const deepseekUrl = deepseek ? deepseek.mcp_url : deepseekSlot.mcpUrl ?? null;
+  const deepseekRunning = deepseek?.running ?? Boolean(deepseekSlot.running ?? deepseekUrl);
   const isDeepSeek = channel === "deepSeek";
   const loopbackSlot = isDeepSeek ? deepseekSlot : localSlot;
-  const loopbackChannel: "local" | "deepSeek" = isDeepSeek ? "deepSeek" : "local";
+  const loopbackSnapshot = isDeepSeek ? deepseek : local;
+  const loopbackChannel = isDeepSeek ? "deepSeek" as const : "local" as const;
   const loopbackLabel = bridgeChannelNames[loopbackChannel];
   const loopbackFolder = isDeepSeek ? currentDeepseekFolder : currentLocalFolder;
   const selectedFolder = channel === "web" ? currentWebFolder : loopbackFolder;
-  const workspaceLabel = "工作目录";
-  const folderPath = selectedFolder.replace(/[\\/]+$/, "") || selectedFolder;
-  const parentEnd = Math.max(folderPath.lastIndexOf("\\"), folderPath.lastIndexOf("/")) + 1;
-  const folderParent = folderPath.slice(0, parentEnd);
-  const projectName = folderPath.slice(parentEnd) || folderPath;
-  const savedFolders = status?.recentFolders ?? recentFolders;
-  const rememberSelectedFolders = status?.rememberFolders ?? rememberFolders;
-  const webPermission = status?.permissionLevel ?? permissionLevel;
-  const localPermission = localSlot.permissionLevel ?? localPermissionLevel;
-  const currentPerm: PermissionLevel =
-    channel === "web" ? webPermission : channel === "local" ? localPermission : deepseekPermission;
-  const currentShellEnabled =
-    (channel === "web" ? status?.shellEnabled : loopbackSlot.shellEnabled) ??
-    shellEnabledByChannel[channel];
-  const webAutoStart = status?.autoStart ?? autoStart;
-  const studioAutoStart = localSlot.autoStart ?? localAutoStart;
-  const currentAutoStart =
-    channel === "web" ? webAutoStart : isDeepSeek ? deepseekAutoStartFlag : studioAutoStart;
-  const currentPresets = status?.presets ?? presets;
+  const savedFolders = matrix?.global_defaults.recent_folders ?? status?.recentFolders ?? [];
+  const rememberSelectedFolders = matrix?.global_defaults.remember_folders ?? status?.rememberFolders ?? true;
+  const currentPerm: PermissionLevel = current ? permissionFromChannel[current.config.permission_level] : (channel === "web" ? status?.permissionLevel : loopbackSlot.permissionLevel ?? status?.permissionLevel) ?? "autoRead";
+  const currentShellEnabled = current?.config.shell_enabled ?? (channel === "web" ? status?.shellEnabled : loopbackSlot.shellEnabled) ?? true;
+  const currentShellAutoApprove = Boolean((current?.config.shell_auto_approve ?? (channel === "web" ? status?.shellAutoApprove : loopbackSlot.shellAutoApprove)) && currentShellEnabled && currentPerm === "directReadWrite");
+  const currentAutoStart = current?.config.autostart ?? (channel === "web" ? status?.autoStart : loopbackSlot.autoStart) ?? false;
+  const currentPresets = matrix?.shared_settings.presets ?? status?.presets ?? [];
   const nodeHostname = tailscaleHostname.trim().toLowerCase();
   const invalidHostname = !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(nodeHostname);
   const fixedPort = localPort.trim() === "" ? 0 : Number(localPort);
@@ -117,23 +68,22 @@ export function useChannelProjection(params: {
       fixedPort < 1 ||
       fixedPort > 65535);
 
-  const webRunning = Boolean(status && (status.webRunning ?? status.tunnel.mode === "tailscale"));
-  const webTunnel = webRunning ? status?.tunnel : null;
-  const webUrl = webRunning ? status?.mcpUrl : null;
-  const localUrl = status?.localMcpUrl ?? (status?.tunnel.mode === "local" ? status.mcpUrl : null);
-  const localRunning = status?.localRunning ?? Boolean(localUrl);
+  const webRunning = web?.running ?? Boolean(status && (status.webRunning ?? status.tunnel.mode === "tailscale"));
+  const webTunnel = webRunning ? (web ? web.web_connection?.tunnel : status?.tunnel) : null;
+  const webUrl = webRunning ? (web ? web.mcp_url : status?.mcpUrl) : null;
+  const localUrl = local ? local.mcp_url : status?.localMcpUrl ?? (status?.tunnel.mode === "local" ? status.mcpUrl : null);
+  const localRunning = local?.running ?? status?.localRunning ?? Boolean(localUrl);
   const loopbackRunning = isDeepSeek ? deepseekRunning : localRunning;
   const loopbackUrl = isDeepSeek ? deepseekUrl : localUrl;
   const loopbackPort = isDeepSeek ? deepseekPort : localPort;
   const invalidLoopbackPort = isDeepSeek ? invalidDeepseekPort : invalidLocalPort;
-  const loopbackGuide = isDeepSeek ? status?.deepseekGuide : status?.localGuide;
-  const pendingOAuth = status?.pendingOAuth ?? [];
-  const approvedClients = status?.approvedClients ?? [];
-  const pendingFiles = (channel === "web" ? status?.pending : loopbackSlot.pending) ?? [];
-  const presetTasks = (channel === "web" ? status?.presetTasks : loopbackSlot.presetTasks) ?? [];
-  const recentChanges =
-    (channel === "web" ? status?.recentChanges : loopbackSlot.recentChanges) ?? [];
-  const logs = (channel === "web" ? status?.logs : loopbackSlot.logs) ?? [];
+  const loopbackGuide = loopbackSnapshot ? loopbackSnapshot.loopback_guide : isDeepSeek ? status?.deepseekGuide : status?.localGuide;
+  const pendingOAuth = web ? web.web_connection?.pending_oauth ?? [] : status?.pendingOAuth ?? [];
+  const approvedClients = web ? web.web_connection?.approved_clients ?? [] : status?.approvedClients ?? [];
+  const pendingFiles = current?.pending ?? (channel === "web" ? status?.pending : loopbackSlot.pending) ?? [];
+  const presetTasks = current?.preset_tasks ?? (channel === "web" ? status?.presetTasks : loopbackSlot.presetTasks) ?? [];
+  const recentChanges = current?.recent_changes ?? (channel === "web" ? status?.recentChanges : loopbackSlot.recentChanges) ?? [];
+  const logs = current?.logs ?? (channel === "web" ? status?.logs : loopbackSlot.logs) ?? [];
   const visibleLogs = collapseCompletedStartLogs(logs);
   const activity: ActivityFeedEntry[] = [
     ...visibleLogs.flatMap((log, index) =>
@@ -187,19 +137,11 @@ export function useChannelProjection(params: {
     loopbackLabel,
     loopbackFolder,
     selectedFolder,
-    workspaceLabel,
-    folderParent,
-    projectName,
     savedFolders,
     rememberSelectedFolders,
-    webPermission,
-    localPermission,
-    deepseekPermission,
     currentPerm,
     currentShellEnabled,
-    webAutoStart,
-    studioAutoStart,
-    deepseekAutoStartFlag,
+    currentShellAutoApprove,
     currentAutoStart,
     currentPresets,
     nodeHostname,
@@ -221,7 +163,6 @@ export function useChannelProjection(params: {
     approvedClients,
     pendingFiles,
     presetTasks,
-    recentChanges,
     activity,
     webDotClass,
     webConnected,

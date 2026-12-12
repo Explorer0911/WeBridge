@@ -1,3 +1,6 @@
+import { ChannelSettings, GptChannelPanel, GptSettingsDialog, MatrixSettingsDialog } from "../components/ChannelMatrixPanels";
+import { GptTunnelWizardDialog } from "../components/GptTunnelWizardDialog";
+import type { ChannelSnapshot } from "../hooks/useChannelMatrix";
 import { SetupWizard } from "../components/SetupWizard";
 import { WorkspaceContext } from "../components/WorkspaceContext";
 import { WebBridgeDiagnosticsModal } from "../components/WebBridgeDiagnosticsModal";
@@ -127,7 +130,7 @@ describe("WeBridge component", () => {
     expect(html).toContain("启用Shell");
     expect(html.indexOf('aria-label="当前策略"')).toBeLessThan(html.indexOf('class="wb-workspace-directory"'));
     expect(html).toMatch(/wb-workspace-directory.*?<strong class="wb-workspace-heading">工作目录<\/strong>.*?aria-label="切换 工作目录"[^>]*>切换/);
-    expect(html.match(/data-state="offline"/g)).toHaveLength(3);
+    expect(html.match(/data-state="offline"/g)).toHaveLength(4);
     expect(html).not.toContain("wb-page-dot");
     expect(html).not.toContain("打包范围");
     expect(html).not.toContain("节点名称");
@@ -138,7 +141,15 @@ describe("WeBridge component", () => {
     expect(settings).toContain("webridge");
     expect(settings).toContain("预设命令白名单");
     expect(settings).toContain("启用命令行");
-    expect(settings.match(/role="switch"/g)).toHaveLength(4);
+    expect(settings).toContain("命令行免审批");
+    expect(settings).toMatch(/命令行免审批<\/span><input(?![^>]*checked)[^>]*disabled=""[^>]*role="switch"|命令行免审批<\/span><input[^>]*role="switch"[^>]*disabled=""/);
+    expect(settings.match(/role="switch"/g)).toHaveLength(5);
+    expect(settings).not.toContain("桥接开关");
+    expect(settings).not.toContain("全部启动");
+    expect(settings).not.toContain("全部停止");
+    expect(settings).not.toContain("全部已启动通道的实时流水");
+    expect(html).not.toContain("全部已启动通道的实时流水");
+    expect(html).toMatch(/<button type="button" class="wb-page-btn\s*"[^>]*><span class="wb-page-icon" data-state="offline" aria-hidden="true"><span class="wb-page-icon-muted"[^>]*chatgpt\.svg[^>]*><\/span><\/span><span>GPT Chat<\/span>/);
     expect(settings).not.toContain("域名格式");
     expect(settings).not.toContain("Token 消耗");
     expect(settings).not.toContain("Google Studio 本机回环设置");
@@ -367,7 +378,22 @@ describe("WeBridge component", () => {
       <WeBridge initialStatus={threeChannels} initialPage="deepseek" initialModal="settings" />,
     );
     expect(deepSettings).toMatch(/启用命令行<\/span><input(?![^>]*checked)[^>]*role="switch"/);
+    expect(deepSettings).toMatch(/命令行免审批<\/span><input(?![^>]*checked)[^>]*role="switch"[^>]*disabled=""/);
     expect(deepSettings).toMatch(/启动时自动连接<\/span><input[^>]*checked/);
+    const studioAutoApprove = renderToStaticMarkup(
+      <WeBridge
+        initialStatus={{
+          ...threeChannels,
+          localPermissionLevel: "directReadWrite",
+          localShellEnabled: true,
+          localShellAutoApprove: true,
+        }}
+        initialPage="aistudio"
+        initialModal="settings"
+      />,
+    );
+    expect(studioAutoApprove).toMatch(/命令行免审批<\/span><input[^>]*role="switch"[^>]*checked=""/);
+    expect(studioAutoApprove).not.toMatch(/命令行免审批<\/span><input[^>]*disabled=""/);
     expect(deepSettings).toContain("Deepseek Web 本机回环设置");
     expect(deepSettings).toContain('value="38451"');
     expect(deepSettings).not.toContain('value="38450"');
@@ -701,16 +727,213 @@ it("exposes accessible labels on permission badge and keeps loopback start click
     <WeBridge initialStatus={noFolderLoopback} initialPage="aistudio" />,
   );
   expect(html).toContain('aria-label="当前权限：读写审批，点击切换"');
-  expect(html).toContain('title="当前权限：读写审批（点击循环切换：读写审批 / 仅写审批 / 直接读写）"');
+  expect(html).toContain('title="当前权限：读写审批（点击循环切换：只读 / 读写审批 / 仅写审批 / 直接读写）"');
   expect(html).toMatch(/<button type="button" class="primary wb-btn-sm"[^>]*>启动桥接<\/button>/);
 });
 
-it("renders light canvas layer presets inside the settings modal", () => {
+it("renders channel settings tabs without global settings inside the matrix settings modal", () => {
   const settingsHtml = renderToStaticMarkup(
-    <WeBridge initialModal="settings" />,
+    <MatrixSettingsDialog
+      current="gemini_web"
+      close={() => undefined}
+      notice={null}
+      run={async () => undefined}
+      busy={false}
+      update={async () => undefined}
+    />,
   );
-  expect(settingsHtml).toContain("浅色画布分层");
-  expect(settingsHtml).toContain("默认浅灰");
-  expect(settingsHtml).toContain("清透岩蓝");
-  expect(settingsHtml).toContain("暖雪石膏");
+  expect(settingsHtml).toContain("Gemini Web");
+  expect(settingsHtml).toContain("Google Studio");
+  expect(settingsHtml).toContain("DeepSeek Web");
+  expect(settingsHtml).toContain("GPT Chat");
+  expect(settingsHtml).not.toContain("全局设置");
+  expect(settingsHtml).not.toContain("浅色画布分层");
+  expect(settingsHtml).not.toContain("背景主题");
+});
+it("renders the GPT Chat workspace, activity, and read-only Shell policy", () => {
+  const snapshot: ChannelSnapshot = {
+    channel_id: "gpt_chat", enabled: true, status: "ready", running: true, port: 38452, web_connection: null, workspace_path: "D:/project-gpt",
+    config: { enabled: true, bind_port: 38452, workspace_path: "D:/project-gpt", follow_global_workspace: false,
+      permission_level: "read_only", shell_enabled: false, shell_auto_approve: false, autostart: false, tunnel_id: "tunnel_demo_123" },
+    mcp_url: "http://127.0.0.1:38452/mcp", listening_addr: "127.0.0.1:38452", active_sessions: 1, last_error: null,
+    runtime_key_saved: true, runtime_key_length: 24,
+    pending: [], recent_changes: [], preset_tasks: [], logs: [{ channel_id: "gpt_chat", workspace_path: "D:/project-gpt", tsMs: 1, message: "MCP 工具调用: read_files" }],
+  };
+  const panel = renderToStaticMarkup(<GptChannelPanel snapshot={snapshot} nowMs={0} busy={false} run={async () => {}}
+    update={async () => {}} onOpenProjects={() => {}} setMessage={() => {}} />);
+  expect(panel).toContain("D:/project-gpt");
+  expect(panel).toContain("读写审批");
+  expect(panel).toContain("自动桥接");
+  expect(panel).toContain("启用Shell");
+  expect(panel).toContain("工作目录");
+  expect(panel).toContain("切换");
+  expect(panel).toContain("GPT Chat 桥接已就绪");
+  expect(panel).toContain("停止桥接");
+  expect(panel).toContain("read_files");
+  expect(panel).not.toContain("复制地址");
+  expect(panel).not.toContain("复制访问令牌");
+  expect(panel).not.toContain("复制 Tunnel ID");
+  expect(panel).not.toContain("Tunnel 向导");
+  expect(panel).not.toContain("38452");
+  expect(panel).not.toContain("活跃会话");
+  const wizard = renderToStaticMarkup(<GptTunnelWizardDialog snapshot={snapshot} busy={false} notice={null}
+    run={async () => {}} update={async () => {}} copy={async () => {}} setMessage={() => {}} close={() => {}} />);
+  expect(wizard).toContain("GPT Chat 接入向导");
+  expect(wizard).toContain("打开 Tunnel ID 设置");
+  expect(wizard).toContain("打开 Runtime API Key 设置");
+  expect(wizard).toContain("打开 ChatGPT 插件设置");
+  expect(wizard).toContain("打开新建插件页");
+  expect(wizard).toContain("tunnel_demo_123");
+  expect(wizard).toContain("本机隧道已就绪");
+  expect(wizard).toContain("Session terminated");
+  expect(wizard).toContain("workspace_context");
+  expect(wizard).not.toContain("步骤 1 /");
+  const settings = renderToStaticMarkup(<ChannelSettings channelId="gpt_chat" snapshot={snapshot} busy={false} update={async () => {}} onError={() => {}} />);
+  expect(settings).toMatch(/role="radio" aria-checked="true"[^>]*>只读<\/button>/);
+  expect(settings).toMatch(/<span>启用命令行<\/span><input type="checkbox" role="switch" class="wb-toggle" disabled=""\/>/);
+  expect(settings).toMatch(/<span>命令行免审批<\/span><input type="checkbox" role="switch" class="wb-toggle" disabled=""\/>/);
+  expect(settings).not.toContain("连接器备注");
+  expect(settings).toMatch(/<details class="wb-gpt-port-details"><summary>监听端口（38452）<\/summary>/);
+  const gptSettings = renderToStaticMarkup(
+    <GptSettingsDialog
+      snapshot={snapshot}
+      surfaceTheme="default"
+      onChangeSurfaceTheme={() => {}}
+      allowListFiles
+      wakeOnApproval
+      onChangeAllowListFiles={() => {}}
+      onChangeWakeOnApproval={() => {}}
+      presets={[]}
+      onSavePresets={() => {}}
+      busy={false}
+      notice={null}
+      run={async () => {}}
+      update={async () => {}}
+      copy={async () => {}}
+      setMessage={() => {}}
+      onOpenGuide={() => {}}
+      close={() => {}}
+    />,
+  );
+  expect(gptSettings).toContain("设置 · GPT Chat");
+  expect(gptSettings).toContain("背景主题");
+  expect(gptSettings).not.toContain("浅色画布分层");
+  expect(gptSettings).not.toContain("启动桥接");
+  expect(gptSettings).not.toContain("停止桥接");
+  expect(gptSettings).not.toContain("重启桥接");
+  expect(gptSettings).toContain("启用命令行");
+  expect(gptSettings).toContain("命令行免审批");
+  expect(gptSettings).toContain("启动时自动连接");
+  expect(gptSettings).toContain("允许列出文件名");
+  expect(gptSettings).toContain("审批时自动弹窗");
+  expect(gptSettings.match(/role="switch"/g)).toHaveLength(5);
+  expect(gptSettings).toMatch(/<span>启用命令行<\/span><input type="checkbox" role="switch" class="wb-toggle" disabled=""\/>/);
+  expect(gptSettings).toMatch(/aria-checked="true" class="wb-seg-btn selected">只读<\/button>/);
+  expect(panel).toContain("当前权限：只读");
+  expect(gptSettings).toContain("预设命令白名单");
+  expect(gptSettings).toContain('aria-label="复制 Tunnel ID"');
+  expect(gptSettings.match(/tunnel_demo_123/g)).toHaveLength(1);
+  expect(gptSettings).not.toContain("本机 MCP");
+  expect(gptSettings).not.toContain("复制地址");
+  expect(gptSettings).not.toContain("复制访问令牌");
+  expect(gptSettings).not.toContain("连接器备注");
+  expect(gptSettings).not.toContain("打开 GPT Tunnel 接入向导");
+  expect(gptSettings).toMatch(/<details class="wb-gpt-port-details"(?!.*open)[^>]*><summary>监听端口（38452）<\/summary>/);
+});
+it("renders the shell auto-approve toggle across settings pages with permission/shell gating", () => {
+  const baseStatus: WebBridgeStatus = {
+    webRunning: true,
+    localRunning: true,
+    deepseekRunning: true,
+    port: 54321,
+    folder: "D:\\work\\demo",
+    localFolder: "D:\\work\\studio",
+    deepseekFolder: "D:\\work\\deepseek",
+    recentFolders: [],
+    rememberFolders: true,
+    permissionLevel: "directReadWrite",
+    localPermissionLevel: "directReadWrite",
+    deepseekPermissionLevel: "autoRead",
+    shellEnabled: true,
+    localShellEnabled: false,
+    deepseekShellEnabled: true,
+    shellAutoApprove: true,
+    localShellAutoApprove: true,
+    deepseekShellAutoApprove: true,
+    allowListFiles: true,
+    autoStart: false,
+    presets: [],
+    tunnel: {
+      mode: "tailscale",
+      state: "ready",
+      publicBaseUrl: "https://demo.ts.net",
+      detail: null,
+      severity: null,
+    },
+    mcpUrl: "https://demo.ts.net/mcp",
+    localMcpUrl: "http://127.0.0.1:38450/mcp",
+    deepseekMcpUrl: "http://127.0.0.1:38451/mcp",
+    pendingOAuth: [],
+    approvedClients: [],
+    pending: [],
+    recentChanges: [],
+    logs: [],
+  };
+
+  const webSettings = renderToStaticMarkup(
+    <WeBridge initialStatus={baseStatus} initialPage="web" initialModal="settings" />,
+  );
+  expect(webSettings).toContain("背景主题");
+  expect(webSettings).not.toContain("浅色画布分层");
+  expect(webSettings).toContain("复制 MCP 地址");
+  expect(webSettings).not.toContain("重启桥接");
+  expect(webSettings).not.toContain("停止 Web 桥接");
+  expect(webSettings.indexOf("背景主题")).toBeLessThan(webSettings.indexOf("权限模式"));
+  expect(webSettings.indexOf("权限模式")).toBeLessThan(webSettings.indexOf("启用命令行"));
+  expect(webSettings.indexOf("启用命令行")).toBeLessThan(webSettings.indexOf("Tailscale 连接"));
+  expect(webSettings).toContain("<span>命令行免审批</span>");
+  expect(webSettings).toMatch(
+    /<span>命令行免审批<\/span><input type="checkbox" role="switch" class="wb-toggle" checked=""\/>/,
+  );
+
+  const studioSettings = renderToStaticMarkup(
+    <WeBridge initialStatus={baseStatus} initialPage="aistudio" initialModal="settings" />,
+  );
+  expect(studioSettings).toContain("背景主题");
+  expect(studioSettings).toContain("复制扩展连接地址");
+  expect(studioSettings).toContain("复制 Bearer 口令");
+  expect(studioSettings).not.toContain("重启桥接");
+  expect(studioSettings.indexOf("背景主题")).toBeLessThan(studioSettings.indexOf("权限模式"));
+  expect(studioSettings.indexOf("权限模式")).toBeLessThan(studioSettings.indexOf("启用命令行"));
+  expect(studioSettings.indexOf("启用命令行")).toBeLessThan(studioSettings.indexOf("本机回环设置"));
+  expect(studioSettings).toContain("<span>命令行免审批</span>");
+  expect(studioSettings).toMatch(
+    /<span>命令行免审批<\/span><input type="checkbox" role="switch" class="wb-toggle" disabled=""\/>/,
+  );
+
+  const deepseekSettings = renderToStaticMarkup(
+    <WeBridge initialStatus={baseStatus} initialPage="deepseek" initialModal="settings" />,
+  );
+  expect(deepseekSettings).toContain("背景主题");
+  expect(deepseekSettings).toContain("复制扩展连接地址");
+  expect(deepseekSettings).toContain("复制 Bearer 口令");
+  expect(deepseekSettings).not.toContain("重启桥接");
+  expect(deepseekSettings.indexOf("背景主题")).toBeLessThan(deepseekSettings.indexOf("权限模式"));
+  expect(deepseekSettings.indexOf("权限模式")).toBeLessThan(deepseekSettings.indexOf("启用命令行"));
+  expect(deepseekSettings.indexOf("启用命令行")).toBeLessThan(deepseekSettings.indexOf("本机回环设置"));
+  expect(deepseekSettings).toContain("<span>命令行免审批</span>");
+  expect(deepseekSettings).toMatch(
+    /<span>命令行免审批<\/span><input type="checkbox" role="switch" class="wb-toggle" disabled=""\/>/,
+  );
+
+  const deepseekEnabledSettings = renderToStaticMarkup(
+    <WeBridge
+      initialStatus={{ ...baseStatus, deepseekPermissionLevel: "directReadWrite" }}
+      initialPage="deepseek"
+      initialModal="settings"
+    />,
+  );
+  expect(deepseekEnabledSettings).toMatch(
+    /<span>命令行免审批<\/span><input type="checkbox" role="switch" class="wb-toggle" checked=""\/>/,
+  );
 });

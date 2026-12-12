@@ -2,9 +2,7 @@
 use std::ffi::OsStr;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
 
@@ -55,7 +53,8 @@ pub struct AutostartManager {
 impl AutostartManager {
     pub fn for_current_executable() -> Result<Self, AutostartError> {
         let executable = std::env::current_exe().map_err(|_| AutostartError::InvalidExecutable)?;
-        Self::new(executable, CURRENT_USER_RUN_KEY, WEBRIDGE_RUN_VALUE)
+        let launcher = std::env::var_os("WEBRIDGE_PORTABLE_LAUNCHER").map(PathBuf::from);
+        Self::new(select_executable(executable, launcher), CURRENT_USER_RUN_KEY, WEBRIDGE_RUN_VALUE)
     }
 
     fn new(
@@ -178,6 +177,32 @@ impl AutostartManager {
     ) -> Result<Self, AutostartError> {
         Self::new(executable, subkey, value_name)
     }
+}
+
+// Trust the launcher hint only for an extracted portable executable.
+fn is_portable_payload(executable: &Path) -> bool {
+    let Some(tag) = executable.parent() else { return false };
+    let Some(cache) = tag.parent() else { return false };
+    let Some(product) = cache.parent() else { return false };
+    let tag_name = tag.file_name().and_then(|v| v.to_str()).unwrap_or_default();
+    executable.file_name().and_then(|v| v.to_str()).is_some_and(|v| v.eq_ignore_ascii_case("webridge.exe"))
+        && tag_name.len() == 64 && tag_name.bytes().all(|v| v.is_ascii_hexdigit())
+        && cache.file_name().is_some_and(|v| v == "portable")
+        && product.file_name().is_some_and(|v| v == "WeBridge")
+}
+
+fn select_executable(current: PathBuf, launcher: Option<PathBuf>) -> PathBuf {
+    if is_portable_payload(&current) {
+        if let Some(path) = launcher.filter(|path| {
+            path.is_absolute()
+                && path.extension().and_then(|v| v.to_str()).is_some_and(|v| v.eq_ignore_ascii_case("exe"))
+                && path.is_file()
+                && !is_portable_payload(path)
+        }) {
+            return path;
+        }
+    }
+    current
 }
 
 #[cfg(windows)]

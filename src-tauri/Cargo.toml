@@ -1,6 +1,6 @@
 [package]
 name = "webridge"
-version = "1.0.1"
+version = "2.0.1"
 description = "WeBridge desktop shell"
 license = "MIT"
 authors = ["WeBridge"]
@@ -17,9 +17,18 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 name = "webridge"
 path = "src/main.rs"
 
+[features]
+runtime-bench = []
+
 [[bin]]
-name = "webridge-privileged-broker"
-path = "bin/privileged-broker/main.rs"
+name = "webridge-desktop-bench"
+path = "src/desktop_bench.rs"
+required-features = ["runtime-bench"]
+
+[[bin]]
+name = "webridge-d5-local-acceptance"
+path = "src/d5_local_main.rs"
+required-features = ["runtime-bench"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -28,15 +37,11 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.22.1"
 getrandom = "0.3"
 image = { version = "0.25.9", default-features = false, features = ["png"] }
-pdf-extract = "=0.10.0"
-pulldown-cmark = { version = "0.13.4", default-features = false }
-quick-xml = "0.38.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = { version = "1", features = ["serde"] }
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
-toml = "0.9"
 ureq = { version = "3.3", features = ["platform-verifier"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
@@ -58,7 +63,6 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
 ] }
-zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [[test]]
 name = "lb003_settings_persistence"
@@ -73,10 +77,6 @@ name = "lb003_migration_matrix"
 path = "../tests/migrations/migration_matrix.rs"
 
 [[test]]
-name = "lb004_runtime_contracts"
-path = "../tests/unit/runtime/runtime_contracts.rs"
-
-[[test]]
 name = "lb004_process_supervisor"
 path = "../tests/integration/process/process_supervisor.rs"
 
@@ -84,29 +84,14 @@ path = "../tests/integration/process/process_supervisor.rs"
 name = "lb005_credentials"
 path = "../tests/unit/credentials/credential_store.rs"
 
-[[test]]
-name = "lb006_coding_runtime"
-path = "../tests/integration/mcp/coding_runtime.rs"
+# Keep local test/debug build output bounded. Release optimization is unchanged.
+[profile.dev]
+debug = 1
+incremental = false
 
-[[test]]
-name = "lb007_policy_contracts"
-path = "../tests/unit/policy/policy_contracts.rs"
-
-[[test]]
-name = "lb007_policy_enforcement"
-path = "../tests/integration/policy/policy_enforcement.rs"
-
-[[test]]
-name = "lb011_broker_ipc"
-path = "../tests/integration/privilege/broker_ipc.rs"
-
-[[test]]
-name = "lb019pre_release_no_console"
-path = "../tests/integration/packaging/lb019pre_release_no_console.rs"
-
-[[test]]
-name = "chatgpt_black_box"
-path = "../tests/black-box/chatgpt/live_client.rs"
+[profile.test]
+debug = 0
+incremental = false
 
 [profile.release]
 strip = true

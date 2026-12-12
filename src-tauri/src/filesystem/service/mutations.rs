@@ -185,6 +185,7 @@ pub(crate) fn delete_file_if_sha256(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn move_file_if_sha256(
     &self,
     source: &str,
