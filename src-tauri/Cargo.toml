@@ -1,0 +1,80 @@
+[package]
+name = "webridge"
+version = "2.0.2"
+description = "WeBridge desktop shell"
+license = "MIT"
+authors = ["WeBridge"]
+edition = "2024"
+rust-version = "1.85"
+autobins = false
+default-run = "webridge"
+
+[lib]
+name = "webridge_lib"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "webridge"
+path = "src/main.rs"
+
+[features]
+runtime-bench = []
+
+[[bin]]
+name = "webridge-desktop-bench"
+path = "src/desktop_bench.rs"
+required-features = ["runtime-bench"]
+
+[[bin]]
+name = "webridge-d5-local-acceptance"
+path = "src/d5_local_main.rs"
+required-features = ["runtime-bench"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22.1"
+getrandom = "0.3"
+image = { version = "0.25.9", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = { version = "1", features = ["serde"] }
+sha2 = "0.10"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+ureq = { version = "3.3", features = ["platform-verifier"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Credentials",
+  "Win32_Storage_FileSystem",
+  "Win32_System_JobObjects",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Registry",
+  "Win32_System_Com",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+] }
+
+# Keep local test/debug build output bounded. Release optimization is unchanged.
+[profile.dev]
+debug = 1
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"
